@@ -25,9 +25,20 @@ Then `export FRAG_SERVER=http://127.0.0.1:3417` in every shell that runs another
 frag command. A port of your own matters: a collector holds one configuration,
 and one already running on 3000 may be the user's.
 
-If the target page is rendered on another machine, drop `--bind` and pass
-`--collector <address that machine can reach>` when writing payloads. This
-exposes an unauthenticated API to the network, so tell the user.
+If the target page is rendered on another network, `127.0.0.1` in the CSS won't
+reach you. Ask the user whether to open a Cloudflare quick tunnel, and wait for a
+yes. Tell them that it gives their machine a temporary public address, and that
+requests to it from the internet, the target's included, are forwarded to frag
+on their machine until you stop it. Only the requests payloads make are
+accepted. Then add `--tunnel` to `frag serve`: it needs `cloudflared` installed,
+and payloads use its address without further options. The address changes every
+time, so keep the collector running until the token is in. If `frag serve` prints
+`"tunnelReachable": false`, requests to the tunnel weren't arriving yet: tell the
+user, and restart it for a new tunnel if nothing arrives.
+
+If the user has an address of their own that reaches this machine, pass it as
+`--collector` when writing payloads instead, and drop `--bind`. That exposes
+frag's unauthenticated API as well, so tell the user.
 
 ## 2. Pick a mode
 

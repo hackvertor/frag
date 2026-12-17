@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { stitch } = require('./lib/stitch');
 const { mountBlind } = require('./lib/blind-server');
+const { openTunnel, isReachable } = require('./lib/tunnel');
+const { USAGE, DEFAULT_PORT, parseOptions, askAtTerminal } = require('./lib/startup');
 const { chunkRoute, validWindow, validGroup, validAnchor } = require('./lib/chunks');
 const { CHARSETS, charsetOf, charsetName, windowSizeFor, alphabetOf, probePlan } = require('./public/payload');
 
@@ -168,8 +170,25 @@ function buildConfig(userConfig) {
   };
 }
 
+// The local server: the UI, its API and the routes payloads send requests to.
 const app = express();
-const PORT = 3000;
+// Only the routes payloads send requests to. A tunnel exposes nothing else: its
+// address is in the CSS, and whoever has it mustn't be able to read the tokens.
+const leaks = express.Router();
+const publicApp = express();
+publicApp.disable('x-powered-by');
+publicApp.use((req, res, next) => {
+  // Every load has to reach us, not a cache on the way.
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+// How expose() checks that a tunnel works, at a path nobody else knows.
+const CHECK_PATH = `/check/${crypto.randomBytes(16).toString('hex')}`;
+publicApp.get(CHECK_PATH, (req, res) => res.status(204).end());
+publicApp.use(leaks);
+publicApp.use((req, res) => res.status(404).end());
+// Express's own handler would answer a malformed URL with a stack trace.
+publicApp.use((err, req, res, next) => res.status(400).end());
 
 // The browser fires every request for one extraction in a single burst, in
 // any order. A quiet gap of SETTLE_MS separates extractions: stitching waits
@@ -193,9 +212,14 @@ function applyConfig(userConfig) {
 
 applyConfig(PRESETS.anchor);
 
+let tunnel = null;
+
 app.use(express.json());
 
 app.get('/config', (req, res) => res.json(currentConfig));
+
+// The public address payloads should use, if there is one.
+app.get('/api/collector', (req, res) => res.json({ tunnel: tunnel && tunnel.url }));
 
 app.post('/api/config', (req, res) => {
   applyConfig(req.body);
@@ -252,11 +276,12 @@ function record(t, c, res, next) {
 // Leak routes come before the static files so each pixel skips a disk lookup.
 // Paths only match chunk-like segments of the lengths a payload can use.
 for (const t of ['s', 'e']) {
-  app.get(`/${t}/:c(${chunkRoute(2, 2)})`, (req, res, next) => record(t, req.params.c, res, next));
+  leaks.get(`/${t}/:c(${chunkRoute(2, 2)})`, (req, res, next) => record(t, req.params.c, res, next));
 }
-app.get('/g/:c([0-9a-z]{1,4})', (req, res, next) => record('g', req.params.c, res, next));
-app.get(`/:c(${chunkRoute(2, 3)})`, (req, res, next) => record('w', req.params.c, res, next));
-mountBlind(app, { settleMs: SETTLE_MS, pixel: PIXEL });
+leaks.get('/g/:c([0-9a-z]{1,4})', (req, res, next) => record('g', req.params.c, res, next));
+leaks.get(`/:c(${chunkRoute(2, 3)})`, (req, res, next) => record('w', req.params.c, res, next));
+mountBlind(app, leaks, { settleMs: SETTLE_MS, pixel: PIXEL });
+app.use(leaks);
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/graphics', express.static(path.join(__dirname, 'graphics')));
@@ -308,12 +333,78 @@ app.get('/api/reset', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-if (require.main === module) {
-  app.listen(PORT, () => {
-    printBanner();
-    console.log(`${G}${B}frag${X} listening on ${B}http://localhost:${PORT}${X}`);
-    console.log(`${D}visit http://localhost:${PORT} in your browser to get started${X}\n`);
+function listen(handler, port, bind) {
+  return new Promise((resolve, reject) => {
+    const listener = handler.listen(port, bind, () => resolve(listener));
+    listener.once('error', reject);
   });
 }
 
-module.exports = { app, buildConfig, PRESETS };
+// Give the server a public address, forwarding only the leak routes. `reachable`
+// is false if a request to it didn't get back here, though it may yet.
+async function expose() {
+  const listener = await listen(publicApp, 0, '127.0.0.1');
+  try {
+    tunnel = await openTunnel(`http://127.0.0.1:${listener.address().port}`);
+  } catch (e) {
+    listener.close();
+    throw e;
+  }
+  tunnel.exited.then(() => {
+    tunnel = null;
+    listener.close();
+    console.log(`${Y}the tunnel has closed; payloads that use it no longer work${X}`);
+  });
+  // The default for these is to die without running exit handlers, which would
+  // leave the tunnel open.
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.once(signal, () => process.exit(code));
+  }
+  const { url } = tunnel;
+  return { url, reachable: await isReachable(url + CHECK_PATH, 204) };
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseOptions(process.argv.slice(2));
+  } catch (e) {
+    console.error(`${e.message}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  if (options.help) return console.log(USAGE);
+  const { port: wanted, tunnel: wantTunnel } = await askAtTerminal(options);
+
+  let listener;
+  try {
+    listener = await listen(app, wanted);
+  } catch (e) {
+    console.error(e.code === 'EADDRINUSE'
+      ? `port ${wanted} is already in use; choose another with --port` : `cannot listen: ${e.message}`);
+    process.exit(1);
+  }
+  const { port } = listener.address();
+  printBanner();
+  console.log(`${G}${B}frag${X} listening on ${B}http://localhost:${port}${X}`);
+  if (wantTunnel) {
+    console.log(`${D}opening a tunnel...${X}`);
+    try {
+      const { url, reachable } = await expose();
+      console.log(`${G}${B}tunnel${X} open at ${B}${url}${X}`);
+      if (!reachable) {
+        console.log(`${R}but requests to it aren't arriving yet. Wait a minute, then check that ${url}/`);
+        console.log(`gives an empty 404 page. If the browser can't find it, restart frag for a new tunnel.${X}`);
+      }
+      console.log(`${Y}requests to it are forwarded to this machine until you stop frag${X}`);
+      console.log(`${D}payloads will use it; use the UI at the address above${X}`);
+    } catch (e) {
+      console.log(`${R}no tunnel: ${e.message}${X}`);
+      console.log(`${D}carrying on without one: only pages that can reach this machine will work${X}`);
+    }
+  }
+  console.log(`${D}visit http://localhost:${port} in your browser to get started${X}\n`);
+}
+
+module.exports = { app, publicApp, buildConfig, PRESETS, DEFAULT_PORT, listen, expose };
+
+if (require.main === module) main();

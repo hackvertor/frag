@@ -190,17 +190,46 @@ A whole value that repeats a substring (e.g. `fffff`) leaks the same windows as 
 - Automatic stitching once a burst of requests has finished
 - Blind mode: discovers fields from wordlists and extracts tokens of unknown length without selectors
 - Command line with JSON output for scripts and agents
+- Optional Cloudflare quick tunnel, for pages on other networks
 
 ## Getting started
 
 ```bash
 npm install
-node server.js
+npm start
 ```
 
-Then visit `http://localhost:3000` in your browser.
+Frag asks which port to use (3000 by default) and whether to open a [tunnel](#reaching-other-networks). Then visit the address it prints, `http://localhost:3000`, in your browser.
+
+To answer in advance, pass `--port N` and `--tunnel` or `--no-tunnel`, e.g. `npm start -- --port 4000 --no-tunnel`. Without a terminal, it doesn't ask and uses the defaults: port 3000 and no tunnel. To run it in the background from a terminal, pass both or use `frag serve &`, as a background process can't ask.
 
 Generated collector URLs use the shortest spelling of an HTTP IPv4 address, keeping the port: `127.0.0.1` becomes `http://127.1:3000`, and `192.168.1.10` becomes `http://3232235786:3000`. Browsers normalize these to the same origin. `localhost` is preserved because it is a distinct origin for CSP and may resolve to IPv6. HTTPS collectors, other hostnames and IPv6 addresses are also preserved.
+
+### Reaching other networks
+
+A payload sends what it finds to the address in its CSS, so the browser rendering it has to be able to reach that address. If it's on another network, Frag can open a [Cloudflare quick tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/): a temporary public `https://….trycloudflare.com` address, which payloads then use automatically. Answer yes when Frag asks, or start it with `npm start -- --tunnel`. It needs [`cloudflared`](https://developers.cloudflare.com/tunnel/downloads/) installed (or its path in `FRAG_CLOUDFLARED`), but no Cloudflare account.
+
+**A tunnel forwards requests from the internet to your machine** for as long as Frag runs. Its address is in the CSS, so the target can see it. Only the requests that payloads make are accepted through it. The UI, the API and the extracted tokens are only served on the local port. Anyone with the address can still send made-up fragments, which could spoil an extraction.
+
+Frag checks that requests to the tunnel really arrive, and warns you if they don't. New addresses can take a minute to work. If one never does, restart Frag for another.
+
+The address is new each time, so payloads made for an earlier tunnel stop working. If you have a public address of your own, use `--collector` on the [command line](#command-line) instead.
+
+#### Request limit
+
+Quick tunnels allow 200 requests in progress at once, and reject any more with a `429`. Frag never sees a rejected request, and losing even one can leave a token incomplete or unrecoverable. A payload sends about two requests per character of the value it tests, including the rest of the URL for links:
+
+| Extraction | Requests |
+|---|---|
+| 40-character token in a hidden input | ~80 |
+| 64-character token in a hidden input | ~130 |
+| 40-character token in a link | ~80 (hex), ~185 (base64url) |
+| 64-character token in a link with 64 characters of junk | ~250 (hex), ~355 (base64url) |
+| Blind recon | ~10 |
+| Blind one-shot, default | ~90 |
+| Blind extraction of four fields | ~490 |
+
+These are totals. A browser only has some of them in progress at a time, so a single page load should fit even when its total is over 200, but several loads at the same moment share the limit. If tokens come back incomplete through a tunnel, use 3-character windows for hex (half the requests, but more ambiguous), extract blind fields one at a time, or use a public address of your own.
 
 ### Configuration
 
@@ -247,7 +276,7 @@ frag blind extract --all --out payload.html     # or --field input:csrf --field 
 frag blind tokens --wait 60
 ```
 
-- **Addresses**: commands use the collector at `http://127.0.0.1:3000`; change it with `--server` or `FRAG_SERVER` (and `frag serve --port`). If the browser rendering the payload reaches the collector at a different address, pass that as `--collector https://…` when writing the payload. `--drop-scheme` makes payloads smaller when the target page uses the same scheme.
+- **Addresses**: commands use the collector at `http://127.0.0.1:3000`; change it with `--server` or `FRAG_SERVER` (and `frag serve --port`). If the browser rendering the payload reaches the collector at a different address, pass that as `--collector https://…` when writing the payload, or start the collector with `frag serve --tunnel` to open a [tunnel](#reaching-other-networks) and use its address. `frag serve` never asks about this, so agents should ask the user first. `--drop-scheme` makes payloads smaller when the target page uses the same scheme.
 - **Letter case**: `--exact` makes non-hex payloads larger, but usually gives long tokens a single answer.
 - **Ambiguity**: every recovered token has an `ambiguous` flag. When it is true, `token` is only the first of the equally plausible `candidates`.
 - **State**: the collector holds one targeted and one blind configuration, shared with the web UI. Writing a payload replaces that mode's configuration and results.
@@ -265,6 +294,8 @@ frag blind tokens --wait 60
 ```bash
 npm test
 ```
+
+`test/tunnel.test.js` uses a stand-in for `cloudflared`, so the tests never open a real tunnel.
 
 The tests generate random tokens of every length from 6 to 40 in each charset, embed them in anchors (with and without random junk on the end of the href) and hidden inputs, work out which requests the real CSS payload (`public/payload.js`) would trigger, and check the stitched result. `test/blind.test.js` does the same for blind mode. It evaluates the recon and extract rules against a small model of a page (`test/blind-helpers.js`), from the same rule data the CSS is rendered from. Runs are seeded; use `FRAG_SEED=<n> npm test` to try a different set of tokens.
 
