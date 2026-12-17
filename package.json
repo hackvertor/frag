@@ -3,6 +3,12 @@
   "version": "1.0.0",
   "description": "CSS token extraction tool",
   "private": true,
+  "bin": {
+    "frag": "bin/frag.js"
+  },
+  "engines": {
+    "node": ">=18.3"
+  },
   "scripts": {
     "start": "node server.js",
     "test": "node --test 'test/*.test.js' && node test/browser.js",

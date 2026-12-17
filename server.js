@@ -262,10 +262,14 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/graphics', express.static(path.join(__dirname, 'graphics')));
 
 app.get('/api/token', (req, res) => {
+  // `settled` marks a burst that is over without giving a token, so clients can
+  // stop waiting for one.
+  const quiet = Date.now() - state.lastAt >= SETTLE_MS;
   if (!state.start) {
-    return res.json({ status: 'waiting' });
+    const settled = state.lastAt > 0 && quiet;
+    return res.json({ status: 'waiting', start: null, end: state.end, chunks: state.chunks.size, settled });
   }
-  if (Date.now() - state.lastAt < SETTLE_MS) {
+  if (!quiet) {
     return res.json({ status: 'partial', start: state.start, end: state.end, chunks: state.chunks.size });
   }
   if (!state.dirty && state.cached) {
@@ -301,6 +305,7 @@ app.get('/api/token', (req, res) => {
       start: state.start,
       end: state.end,
       chunks: state.chunks.size,
+      settled: true,
     };
   }
   state.dirty = false;
