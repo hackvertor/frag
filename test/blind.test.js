@@ -145,11 +145,11 @@ test('rendered CSS has exactly one declaration per rule, with the expected selec
   const extract = B.extractPayload(fields);
   const out = B.generateBlindCSS(fields, 'http://frag.test');
   assert.equal(out.match(/\{--[\w-]+:url\(/g).length, extract.rules.length);
-  assert.ok(out.includes('input:is([name=csrf i]){form:has(>&[value^="00"]){--s0-:url(http://frag.test/b/0/s/00),}'));
+  assert.ok(out.includes('input:is([name=csrf i]){form:has(>&[value^="00"]){--s0-:url(http://frag.test/0/s/00),}'));
   // Start probes share a declaration; nested windows need no extra :is().
   assert.ok(out.includes('a:is([href*=code\\= i]){&:is([href*="?code=00"i],[href*="&code=00"i])'));
-  assert.ok(out.includes('&:is([href*="?code=ab"i],[href*="&code=ab"i]){--s2-:url(http://frag.test/b/2/s/ab),}'));
-  assert.ok(out.includes('&[href*=ab\\&]{--e2-ab:url(http://frag.test/b/2/e/ab),}'));
+  assert.ok(out.includes('&:is([href*="?code=ab"i],[href*="&code=ab"i]){--s2-:url(http://frag.test/2/s/ab),}'));
+  assert.ok(out.includes('&[href*=ab\\&]{--e2-ab:url(http://frag.test/2/e/ab),}'));
   // Both form fields share one `background` on the form.
   assert.equal(out.match(/(^|\})form\{background:/g).length, 1);
   // 4-char windows need the pseudo-elements too.
@@ -162,8 +162,8 @@ test('extract URLs are namespaced by field and carry no duplicate props', () => 
     { id: 0, kind: 'input', name: 'csrf', host: 'html', windowSize: 3 },
     { id: 5, kind: 'data', name: 'data-token', host: 'self', windowSize: 3 },
   ]);
-  for (const r of extract.rules) assert.match(r.path, /^b\/(0|5)\/((s|e|r)\/[0-9a-f]{2}|[0-9a-f]{3})$/);
-  const windowProps = extract.rules.filter(r => /^b\/\d+\/[0-9a-f]{3}$/.test(r.path)).map(r => r.prop);
+  for (const r of extract.rules) assert.match(r.path, /^(0|5)\/((s|e|r)\/[0-9a-f]{2}|[0-9a-f]{3})$/);
+  const windowProps = extract.rules.filter(r => /^\d+\/[0-9a-f]{3}$/.test(r.path)).map(r => r.prop);
   assert.equal(new Set(windowProps).size, windowProps.length);
 });
 
@@ -180,12 +180,12 @@ test('non-hex extract payloads: case pairs, encoded slashes and valid, unique pr
     { id: 1, kind: 'input', name: 'csrf', host: 'form', windowSize: 4, charset: 'alnum' },
   ]);
   const paths = extract.rules.map(r => r.path);
-  assert.ok(paths.includes('b/0/c/aB') && paths.includes('b/0/c/%2FA') && paths.includes('b/0/a%2Fb'));
-  assert.ok(paths.includes('b/0/e/%2F%2F') && paths.includes('b/0/r/+='));
-  assert.ok(paths.includes('b/1/abc') && !paths.includes('b/1/abcd'), 'non-hex fields use 3-char windows');
+  assert.ok(paths.includes('0/c/aB') && paths.includes('0/c/%2FA') && paths.includes('0/a%2Fb'));
+  assert.ok(paths.includes('0/e/%2F%2F') && paths.includes('0/r/+='));
+  assert.ok(paths.includes('1/abc') && !paths.includes('1/abcd'), 'non-hex fields use 3-char windows');
   for (const r of extract.rules) {
     assert.match(r.prop, /^[\w-]+$/, `property name ${r.prop}`);
-    assert.match(r.path, /^b\/[01]\/((s|e|r|c)\/)?[\w+=%-]+$/);
+    assert.match(r.path, /^[01]\/((s|e|r|c)\/)?[\w+=%-]+$/);
     // Windows and anchors are case-insensitive, case pairs are not.
     const tests = [...(r.test.attrs || []), ...(r.test.is || [])];
     assert.ok(tests.every(t => Boolean(t[3]) === !r.path.includes('/c/')), r.path);

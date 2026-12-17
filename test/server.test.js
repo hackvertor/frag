@@ -384,10 +384,10 @@ test('blind: one-shot keeps early fields when a later lane crosses the settle ga
     el('meta', { name: 'csrf-token', content: meta }),
   ]);
   const paths = requests(doc, B.oneShotPayload(fields, cfg));
-  for (const path of paths) if (path.startsWith('r/m') || path.startsWith(`b/${fields[1].id}/`)) await hit(path);
+  for (const path of paths) if (path.startsWith('r/m') || path.startsWith(`${fields[1].id}/`)) await hit(path);
   await sleep(SETTLE_MS + 50);
   assert.equal((await getJson('/api/blind/tokens')).results[1].status, 'ok');
-  for (const path of paths) if (path.startsWith('r/i') || path.startsWith(`b/${fields[0].id}/`)) await hit(path);
+  for (const path of paths) if (path.startsWith('r/i') || path.startsWith(`${fields[0].id}/`)) await hit(path);
   await sleep(SETTLE_MS + 50);
   const results = (await getJson('/api/blind/tokens')).results;
   assert.ok(listed(results[0], input), JSON.stringify(results[0]));
@@ -448,16 +448,16 @@ test('blind: each configuration gets fresh field ids, so payload URLs never repe
   const first = await configure();
   const second = await configure();
   assert.notEqual(first, second);
-  assert.equal((await fetch(`${base}/b/${first}/abc`)).status, 404, 'old ids stop recording');
+  assert.equal((await fetch(`${base}/${first}/abc`)).status, 404, 'old ids stop recording');
 });
 
 test('blind: reset drops field configs so old extract hits stop recording', async () => {
   const id = (await (await postJson('/api/blind', {
     fields: [{ kind: 'meta', name: 'csrf-token', host: 'self', windowSize: 3 }],
   })).json()).fields[0].id;
-  assert.equal((await fetch(`${base}/b/${id}/abc`)).status, 200, 'id records before reset');
+  assert.equal((await fetch(`${base}/${id}/abc`)).status, 200, 'id records before reset');
   await getJson('/api/blind/reset');
-  assert.equal((await fetch(`${base}/b/${id}/abc`)).status, 404, 'id stops recording after reset');
+  assert.equal((await fetch(`${base}/${id}/abc`)).status, 404, 'id stops recording after reset');
 });
 
 test('blind: only wordlist fields and known routes are accepted', async () => {
@@ -472,11 +472,11 @@ test('blind: only wordlist fields and known routes are accepted', async () => {
   }
   const res = await postJson('/api/blind', { fields: [{ kind: 'input', name: 'csrf', host: 'form', windowSize: 3 }] });
   const id = (await res.json()).fields[0].id;
-  for (const path of ['/r/i/not-in-wordlist', '/r/zz/csrf', `/b/${id + 1}/abc`, `/b/${id}/abcd`, `/b/${id}/s/abc`, `/b/${id}/x/ab`]) {
+  for (const path of ['/r/i/not-in-wordlist', '/r/zz/csrf', `/${id + 1}/abc`, `/${id}/abcd`, `/${id}/s/abc`, `/${id}/x/ab`]) {
     const res = await fetch(base + path);
     assert.equal(res.status, 404, path);
   }
-  for (const path of ['/r/i/csrf', `/b/${id}/abc`, `/b/${id}/s/ab`, '/blind.js']) {
+  for (const path of ['/r/i/csrf', `/${id}/abc`, `/${id}/s/ab`, '/blind.js']) {
     const res = await fetch(base + path);
     assert.equal(res.status, 200, path);
   }

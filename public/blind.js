@@ -22,12 +22,12 @@
 //      every URL namespaced by field so the server can tell fields apart
 //      (identical URLs from different elements only load once):
 //
-//        GET /b/0/abcd     field 0's value contains "abcd"
-//        GET /b/0/s/ab     field 0's value starts with "ab"
-//        GET /b/0/e/ab     field 0's value ends with "ab" (URL params: one
+//        GET /0/abcd       field 0's value contains "abcd"
+//        GET /0/s/ab       field 0's value starts with "ab"
+//        GET /0/e/ab       field 0's value ends with "ab" (URL params: one
 //                          of several candidate ends)
-//        GET /b/0/r/ab     (URL params) some param value starts with "ab"
-//        GET /b/0/c/aB     (non-hex charsets) field 0's value contains "aB",
+//        GET /0/r/ab       (URL params) some param value starts with "ab"
+//        GET /0/c/aB       (non-hex charsets) field 0's value contains "aB",
 //                          case-sensitively; the windows above are then
 //                          case-insensitive (see public/payload.js)
 //
@@ -525,7 +525,7 @@
         const tests = attr ? { attrs: [test] } : { is: field.names.map(name => [name, test[1], test[2], test[3]]) };
         const fullMatch = attr ? withTests(match, tests) : tests;
         rules.push({ scope, match: fullMatch, group: match,
-          test: tests, prop, path: `b/${id}/${path}` });
+          test: tests, prop, path: `${id}/${path}` });
         props.add(prop);
       };
 
@@ -538,7 +538,7 @@
           const test = { is: (field.names || [field.name]).flatMap(name =>
             [...'?&'].map(sep => [attr, '*=', `${sep}${name}=${a}`, true])) };
           rules.push({ scope, match: { tag: match.tag, ...test }, group: match,
-            test, prop: `s${id}-`, path: `b/${id}/s/${pathChunk(a)}` });
+            test, prop: `s${id}-`, path: `${id}/s/${pathChunk(a)}` });
           props.add(`s${id}-`);
         }
       }

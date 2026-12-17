@@ -57,7 +57,7 @@ Commands:
     --start TEXT     Known text just before the token (omit if it starts the value)
     --end TEXT       Known text just after the token (omit if it ends the value)
     --charset NAME   hex (default), alnum, base64 or base64url
-    --window N       4 (hex default: accurate, 4-5 MB) or 3 (hex: ~270 KB, more
+    --window N       4 (hex default: accurate, ~4 MB) or 3 (hex: ~300 KB, more
                      candidates; the only size for other charsets)
     --host NAME      Inputs only: has (default) or sibling (smaller, but needs a
                      rendered next sibling)
@@ -105,6 +105,9 @@ Options for every command except serve and blind names:
 Options for every command that writes a payload:
   --collector URL  The collector's address from the browser rendering the
                    payload, if different (e.g. a public host or tunnel)
+  --drop-scheme    Leave "http:" or "https:" out of every URL, for a 6-10% smaller
+                   payload. Only works if the target page uses the same scheme as
+                   the collector, so never on a file:// page.
 
 LIST is comma-separated. Values starting with "-" need "=": --end=-suffix
 
@@ -136,7 +139,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const string = { type: 'string' };
 const flag = { type: 'boolean' };
 const CLIENT = { server: string };
-const WRITER = { ...CLIENT, collector: string, out: string };
+const WRITER = { ...CLIENT, collector: string, 'drop-scheme': flag, out: string };
 const WAITER = { ...CLIENT, wait: string };
 
 function required(opts, name) {
@@ -199,7 +202,7 @@ function outputOptions(opts) {
   const out = required(opts, 'out');
   const server = serverURL(opts);
   const collector = opts.collector === undefined ? server : httpURL(opts.collector, '--collector');
-  return { out, server, collector };
+  return { out, server, collector: opts['drop-scheme'] ? P.schemeRelative(collector) : collector };
 }
 
 // --- server access ---------------------------------------------------------------

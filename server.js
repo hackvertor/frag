@@ -5,7 +5,7 @@ const { stitchCharset } = require('./lib/stitch');
 const { mountBlind } = require('./lib/blind-server');
 const { chunkRoute, validChunk } = require('./lib/chunks');
 const {
-  ANCHOR_LENGTH, CHARSETS, charsetOf, charsetName, windowSizeFor, alphabetOf, foldWindows, caseBigramsIn,
+  ANCHOR_LENGTH, CHARSETS, charsetOf, charsetName, windowSizeFor, windowShare, alphabetOf, foldWindows, caseBigramsIn,
 } = require('./public/payload');
 
 const G = '\x1b[32m';
@@ -278,6 +278,7 @@ app.get('/api/token', (req, res) => {
   const result = stitchCharset({ ...state, chunks: [...state.chunks], pairs: [...state.pairs] }, {
     charset: charsetOf(currentConfig.charset),
     windowSize: currentConfig.windowSize,
+    share: windowShare(currentConfig),
     tokenLength,
     context: contextChunks,
     caseContext: contextCasePairs,

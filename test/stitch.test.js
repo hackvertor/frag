@@ -106,7 +106,8 @@ function stitch(scenario, windowSize, token, junk = '') {
   const { rules, context } = setup(scenario, windowSize);
   const value = scenario.value(token, junk);
   const { data } = leak(rules, value);
-  const result = tryStitch(data, { windowSize, tokenLength: token.length, context });
+  const result = stitchCharset(data, { charset: P.CHARSETS.hex, windowSize, share: P.windowShare({ windowSize }),
+    tokenLength: token.length, context });
   return { value, data, result };
 }
 
@@ -129,7 +130,8 @@ function invalidCandidates({ token, result }, data, windowSize, cased = false) {
     if (cand.length !== token.length) problems.push(`candidate ${cand} has length ${cand.length}`);
     if (!fold(cand).startsWith(fold(token.slice(0, ANCHOR_LENGTH)))) problems.push(`candidate ${cand} has the wrong start`);
     if (!fold(cand).endsWith(fold(token.slice(-ANCHOR_LENGTH)))) problems.push(`candidate ${cand} has the wrong end`);
-    const foreign = [...grams(fold(cand), windowSize)].filter(g => !leaked.has(g));
+    const masked = cased ? new Set() : P.maskedWindows(leaked, P.CHARSETS.hex, P.windowShare({ windowSize }));
+    const foreign = [...grams(fold(cand), windowSize)].filter(g => !leaked.has(g) && !masked.has(g));
     if (foreign.length) problems.push(`candidate ${cand} uses windows that never leaked: ${foreign}`);
     if (cased && !result.caseUnresolved) {
       const unleaked = [...grams(cand, 2)].filter(g => /[a-z]/i.test(g) && !pairs.has(g));
@@ -171,7 +173,8 @@ function runScenario(t, scenario, windowSize, junk, totals, charset = 'hex', exp
       assert.equal(data.start, fold(token.slice(0, ANCHOR_LENGTH)), `start for ${value}`);
       assert.equal(data.end, fold(token.slice(-ANCHOR_LENGTH)), `end for ${value}`);
 
-      const result = stitchCharset(data, { charset: cs, windowSize, tokenLength: length, context, caseContext });
+      const result = stitchCharset(data, { charset: cs, windowSize, share: P.windowShare({ charset, windowSize }),
+        tokenLength: length, context, caseContext });
       const c = { token, value, result };
       total++;
 
@@ -332,6 +335,22 @@ test('incomplete data gives no result rather than a wrong one', async t => {
   });
 });
 
+test('windows masked by a shared property are recovered', () => {
+  for (const [token, hidden] of [
+    ['9abc0f7abc1e5d', ['abc0']], // the same block twice
+    ['9abc0f7abc1e5dabc34', ['abc0', 'abc1']], // three times
+    ['7e000001239bd', ['0000']], // overlapping
+    ['4bdabc0f7e95', ['abc0']], // masked by the junk after the token
+    // "4444" is possibly masked and follows itself: it mustn't swamp the search.
+    ['877aa95244522d0b6733c128da797b7203ed34018a25b8c2e1319f37b4447b6c', []],
+  ]) {
+    const scenario = SCENARIOS[0];
+    const { value, data, result } = stitch(scenario, 4, token, '&h=33abc12');
+    for (const w of hidden) assert.ok(value.includes(w) && !data.chunks.includes(w), `${w} is not requested`);
+    assert.ok(candidatesOf(result).includes(token), `${token}: ${JSON.stringify(result)}`);
+  }
+});
+
 test('long tokens: a single answer is only given when it is certain', () => {
   // A lone token (no candidates list) must always be the real one.
   const r = rng(SEED + 2);
@@ -351,13 +370,16 @@ test('long tokens: a single answer is only given when it is certain', () => {
 
 test('payload spreads background layers so Chrome does not crash', () => {
   // A single box with ~65k background layers crashes the tab in Chrome (32k
-  // was fine), so the 4-char payload must split its layers across boxes.
+  // was fine), so layers are limited per box. Sharing properties lets even the
+  // 4-char payload fit on the element itself, leaving its pseudo-elements alone.
   const { generateCSS } = require('../public/payload');
   for (const windowSize of [3, 4]) {
     const { config } = setup(SCENARIOS[0], windowSize);
     const css = generateCSS(config, 'http://frag.test');
     const boxes = css.match(/background:[^;}]*/g).map(b => b.match(/var\(--/g).length);
-    assert.equal(boxes.reduce((a, b) => a + b), 16 ** windowSize + 2, 'every window plus start and end');
+    assert.equal(boxes.length, 1);
+    assert.ok(!css.includes('::'));
+    assert.equal(boxes[0], 16 ** windowSize / P.windowShare({ windowSize }) + 2, 'every window block plus start and end');
     for (const n of boxes) assert.ok(n <= 25000, `${n} layers in one box`);
   }
 });

@@ -49,8 +49,21 @@ test('collector shortening preserves the port and leaves other origins intact', 
   assert.equal(P.collectorURL('http://127.0.0.1'), 'http://127.1');
   assert.equal(new URL(P.collectorURL('http://127.0.0.1:3000')).host, '127.0.0.1:3000');
   for (const url of ['http://localhost', 'http://localhost:3000', 'https://localhost:3000', 'https://127.0.0.1', 'http://[::1]:3000',
-    'http://localhost.example:3000', 'http://127.0.0.10:3000', 'https://frag.test']) {
+    'http://localhost.example:3000', 'http://1.2.3.4.example', 'http://1.2.3.4', 'https://10.0.0.5', 'https://frag.test']) {
     assert.equal(P.collectorURL(url), url);
+  }
+  // Any IPv4 collector gets its shortest spelling, which must be the same address.
+  for (const [host, short] of [['127.0.0.10', '127.10'], ['10.0.0.5', '10.5'], ['10.0.1.5', '10.261'],
+    ['192.168.1.10', '3232235786'], ['203.0.113.55', '203.28983'], ['198.51.100.7', '3325256711'], ['255.255.255.255', '4294967295']]) {
+    const url = `http://${host}:3000/x`;
+    assert.equal(P.collectorURL(url), `http://${short}:3000/x`);
+    assert.equal(new URL(P.collectorURL(url)).href, url);
+  }
+  // Without its scheme a URL takes the page's.
+  for (const [server, relative] of [['http://127.0.0.1:3000', '//127.1:3000'], ['https://frag.test', '//frag.test'],
+    ['https://10.0.0.5', '//10.0.0.5'], ['http://localhost:3000', '//localhost:3000']]) {
+    assert.equal(P.schemeRelative(server), relative);
+    assert.equal(new URL(P.schemeRelative(server), server).origin, new URL(server).origin);
   }
   const cfg = { selector: 'a', attribute: 'href', tag: 'a', windowSize: 3,
     useStartsWith: true, useEndsWith: true };
@@ -60,6 +73,31 @@ test('collector shortening preserves the port and leaves other origins intact', 
     assert.ok(css.includes('url(http://127.1:3000/'));
     assert.ok(!css.includes('localhost'));
   }
+});
+
+test('only targeted 4-char hex windows share properties, in blocks of 4', () => {
+  assert.equal(P.windowShare({ charset: 'hex', windowSize: 4, tokenLength: 64 }), 4);
+  assert.equal(P.windowShare({}), 4, 'the defaults are 4-char hex');
+  for (const cfg of [{ windowSize: 3 }, { charset: 'alnum' }, { charset: 'base64' }, { charset: 'base64url' }, { tokenLength: 65 }]) {
+    assert.equal(P.windowShare(cfg), 1, JSON.stringify(cfg));
+  }
+  const cfg = { selector: 'a', attribute: 'href', tag: 'a', windowSize: 4, useStartsWith: true, useEndsWith: true };
+  const blocks = new Map();
+  for (const r of parsePayload(P.generateCSS(cfg, 'http://frag.test'))) {
+    if (r.t !== 'm') continue;
+    if (!blocks.has(r.prop)) blocks.set(r.prop, []);
+    blocks.get(r.prop).push(r.c);
+  }
+  assert.equal(blocks.size, 16 ** 4 / 4);
+  assert.deepEqual(blocks.get('a'), ['0000', '0001', '0002', '0003']);
+  for (const block of blocks.values()) {
+    assert.equal(block.length, 4);
+    assert.equal(new Set(block.map(w => w.slice(0, 3))).size, 1);
+    // Exactly the windows before the requested one may be masked by it.
+    block.forEach((w, i) => assert.deepEqual([...P.maskedWindows([w], P.CHARSETS.hex, 4)], block.slice(0, i)));
+  }
+  assert.deepEqual([...P.maskedWindows(['abc3', 'abc1'], P.CHARSETS.hex, 4)], ['abc0', 'abc2'], 'leaked windows are not masked');
+  assert.equal(P.maskedWindows(['abc3'], P.CHARSETS.hex, 1).size, 0);
 });
 
 test('sparse backgrounds include exactly the matched probes, or just none', () => {

@@ -28,14 +28,18 @@ The window size trades CSS size against accuracy. Measured on random hex tokens 
 
 | Window | CSS | Single correct guess, 12 chars | 24 chars | 40 chars | 64 chars |
 |---|---|---|---|---|---|
-| 4 chars (default) | ~4.03 MB | 100% | 100% | 99.5% | ~97% |
+| 4 chars (default) | ~3.48 MB | 100% | 100% | 99.5% | ~97% |
 | 3 chars | ~260 KB | ~97% | ~72% | ~28% | ~1% |
 
 With 3-char windows the real token is still in the candidate list ~98% of the time at 40 chars; it just isn't the only answer. CSS size also grows with the length of your server's origin, since it appears in every rule.
 
-Unmatched probes contribute no background layer: each matched custom property contains `url(...),`, and the background joins empty fallbacks such as `var(--a,)var(--b,)none`. Frag conservatively retains its limit of 25,000 probe references per box, introduced after large background lists crashed Chrome. The 4-char hex payload and every non-hex payload still spread references across the element and its `::before`/`::after`. Any existing pseudo-element content is replaced, and if the page's styles override their backgrounds, those windows won't leak. The 3-char hex payload uses only the element itself.
+Unmatched probes contribute no background layer: each matched custom property contains `url(...),`, and the background joins empty fallbacks such as `var(--a,)var(--b,)none`. Frag conservatively retains its limit of 25,000 probe references per box, introduced after large background lists crashed Chrome. Non-hex payloads, and 4-char hex payloads in blind mode or for tokens over 64 characters, still spread references across the element and its `::before`/`::after`. Any existing pseudo-element content is replaced, and if the page's styles override their backgrounds, those windows won't leak. Other hex payloads use only the element itself.
 
-CSS sizes above are UTF-8 bytes (decimal KB/MB) for the anchor preset with an HTTP `127.0.0.1:3000` collector. Compact property names, short attribute-value escapes, empty fallbacks and the abbreviated IPv4 collector reduce the four-character payload from 4.67 MB to 4.03 MB without removing probes. Blind extraction additionally nests repeated field selectors and combines equivalent URL-start probes: a four-character `csrf` input on a form drops from 7.12 MB to 5.09 MB, and an anchor's `token` parameter from 6.68 MB to 4.35 MB. With `localhost:3000`, which must keep its hostname, the targeted payload is ~4.30 MB (four characters) or ~278 KB (three characters).
+In targeted 4-char hex payloads for tokens up to 64 characters, four windows that differ only within a block of last characters (`abc0`–`abc3`) share one property, which shortens that background list. If a value contains two of them, only the last one's request is made. The solver knows which windows a request can hide, so it still finds the token. On 30,000 random tokens of 40, 56 and 64 characters, with and without junk, the single-answer rate stayed within 0.2 points of unshared properties, and the token was missing from the candidates in 3. Longer tokens, 3-char and non-hex windows and blind mode lose more, so they don't share.
+
+CSS sizes above are UTF-8 bytes (decimal KB/MB) for the anchor preset with an HTTP `127.0.0.1:3000` collector. Compact and shared property names, short attribute-value escapes, empty fallbacks and the abbreviated IPv4 collector reduce the four-character payload from 4.67 MB to 3.48 MB without removing probes. Blind extraction additionally nests repeated field selectors and combines equivalent URL-start probes: a four-character `csrf` input on a form drops from 7.12 MB to 4.96 MB, and an anchor's `token` parameter from 6.68 MB to 4.22 MB. With `localhost:3000`, which must keep its hostname, the targeted payload is ~3.74 MB (four characters) or ~278 KB (three characters).
+
+If the target page and the collector use the same scheme, leaving `http:` or `https:` out of the URLs (`url(//127.1:3000/abcd)`) saves another 6–10%: ~3.15 MB for the four-character payload. Turn it on with **drop http(s):** in the UI or `--drop-scheme` on the command line. It is off by default because on a page with the other scheme, or a `file://` page, the requests go to the wrong place and nothing is extracted.
 
 ### Charsets
 
@@ -50,9 +54,9 @@ Measured on random tokens in the anchor preset (with and without random junk in 
 
 | Charset | CSS (anchor / hidden) | Single correct guess, 6–40 chars | 64 chars | Token listed, 6–40 chars |
 |---|---|---|---|---|
-| alphanumeric | ~3.17 / 3.31 MB | ~98% | ~77–85% | 100% |
-| base64 | ~3.99 / 4.17 MB | ~99% | ~75–85% | 100% |
-| base64url | ~3.69 / 3.85 MB | ~99% | ~75–85% | 100% |
+| alphanumeric | ~3.17 / 3.73 MB | ~98% | ~77–85% | 100% |
+| base64 | ~3.99 / 4.70 MB | ~99% | ~75–85% | 100% |
+| base64url | ~3.69 / 4.35 MB | ~99% | ~75–85% | 100% |
 
 Case ties (e.g. a lowercase copy of part of the token elsewhere in the attribute) come back as candidates. If no casing fits at all, e.g. because a pair request was lost, the token is returned in lowercase and flagged as such. Base64 inside URLs is often percent-encoded (`%2B`, `%2F`, `%3D`), which these windows won't match, so use base64url or another field there.
 
@@ -104,7 +108,7 @@ Blind mode extracts tokens from a page you don't have selectors for. It only use
 
 **One-shot mode** combines discovery and extraction probes in one static stylesheet: copy it, inject it once, and read the results. By default it searches hidden inputs with five common names (`csrf`, `csrf_token`, `token`, `authenticity_token`, `nonce`). You can enable meta tags, URL parameters and `data-*` attributes, choose up to eight names per kind from the built-in wordlists, and choose links, form actions or both for URLs. For URL parameters, select the likely charset and window size before copying. Input, meta and selected `data-*` values use one shared alphabet that covers hex, alphanumeric, base64 and base64url; discovery hits tell the solver which narrower charset to use.
 
-The default one-shot payload is about 5.9 MB with a local collector. On Chrome 157, a test page with one hidden token and 600 ordinary rows (about 3,000 elements) took 4.6 seconds of style recalculation. Enabling more kinds adds substantial CSS and can take much longer on busy pages; a five-lane payload is roughly 33–35 MB, which may exceed an injection point's size limit. Each kind shares one extraction lane (`input`, `meta`, `a` URL parameter, `form` URL parameter and `data-*`). If more than one field name of the same kind is present, their fragments may mix, so Frag reports the names as a collision instead of assigning a token to the wrong field. Empty whole-value fields are ignored in this collision check. Multiple elements with the *same* name can still mix, as in the existing blind flow. URL parameter values cannot be classified by the discovery probes because the surrounding URL contains other characters, so choose their charset before injection; hex is the default. Names outside the selected shortlist require changing it or using recon mode. Hosts must render, and the shared hidden-input lane uses `html:has()`.
+The default one-shot payload is about 5.7 MB with a local collector. On Chrome 157, a test page with one hidden token and 600 ordinary rows (about 3,000 elements) took 4.6 seconds of style recalculation. Enabling more kinds adds substantial CSS and can take much longer on busy pages; a five-lane payload is roughly 32–33 MB, which may exceed an injection point's size limit. Each kind shares one extraction lane (`input`, `meta`, `a` URL parameter, `form` URL parameter and `data-*`). If more than one field name of the same kind is present, their fragments may mix, so Frag reports the names as a collision instead of assigning a token to the wrong field. Empty whole-value fields are ignored in this collision check. Multiple elements with the *same* name can still mix, as in the existing blind flow. URL parameter values cannot be classified by the discovery probes because the surrounding URL contains other characters, so choose their charset before injection; hex is the default. Names outside the selected shortlist require changing it or using recon mode. Hosts must render, and the shared hidden-input lane uses `html:has()`.
 
 One-shot whole-value extraction uses 3-character windows to keep the CSS manageable. This can leave long hex tokens ambiguous: in a review sample of 20 random 40-character hex values, only 4 yielded a single correct one-shot guess, although the correct value was among the candidates in all 20. Recon mode can use 4-character hex windows when a more precise result is needed.
 
@@ -119,7 +123,7 @@ Recon mode handles several fields of the same kind and lets you choose each fiel
 
    CSS can't enumerate attribute names or read values, so names can only come from the wordlists in `public/blind.js`. A hidden input whose name isn't listed is flagged but can't be extracted.
 
-2. **Extract**. Pick fields from the recon results, adjust each field's charset if needed, and frag builds a payload for them. It's like targeted mode, but every URL is namespaced by field (`/b/<id>/abcd`). That's because the browser only loads an identical URL once, so windows from different fields would otherwise be indistinguishable. The token length isn't known, so the solver tries a range of lengths:
+2. **Extract**. Pick fields from the recon results, adjust each field's charset if needed, and frag builds a payload for them. It's like targeted mode, but every URL is namespaced by field (`/<id>/abcd`). That's because the browser only loads an identical URL once, so windows from different fields would otherwise be indistinguishable. The token length isn't known, so the solver tries a range of lengths:
    - **Whole values** (input, meta, data-\*): the shortest token that uses every leaked window.
    - **URL params**: candidates are ranked by how many characters they need for the token plus the junk around it. These payloads also leak where each param value starts (`=ab`) and every possible end (`ab&`, `ab#`, end of URL). Leftovers that start or end mid-value then count against a candidate.
 
@@ -144,12 +148,12 @@ Measured with random tokens and unknown length (`test/blind.test.js`). The URL-p
 
 | Field | Charset / window | CSS per field | Single correct guess | Token listed |
 |---|---|---|---|---|
-| input / meta / data | hex, 4 chars | ~4.49–5.09 MB | ~95% (6–64 chars) | 100% |
-| input / meta / data | hex, 3 chars | ~0.29–0.34 MB | ~60% (6–40 chars) | ~99% |
-| input / meta / data | non-hex, 3 chars + case pairs | ~3.5–5.0 MB | ~85–90% (6–64 chars) | 100% |
-| URL param with junk | hex, 4 chars | ~4.35–4.49 MB | ~70% (8–64 chars) | 100% |
-| URL param with junk | hex, 3 chars | ~0.34–0.35 MB | rare | ~85% (8–24 chars) |
-| URL param with junk | non-hex, 3 chars + case pairs | ~3.7–4.6 MB | ~25–65% (8–40 chars) | ~95% |
+| input / meta / data | hex, 4 chars | ~4.36–4.96 MB | ~95% (6–64 chars) | 100% |
+| input / meta / data | hex, 3 chars | ~0.28–0.32 MB | ~60% (6–40 chars) | ~99% |
+| input / meta / data | non-hex, 3 chars + case pairs | ~3.4–4.9 MB | ~85–90% (6–64 chars) | 100% |
+| URL param with junk | hex, 4 chars | ~4.22–4.35 MB | ~70% (8–64 chars) | 100% |
+| URL param with junk | hex, 3 chars | ~0.32–0.34 MB | rare | ~85% (8–24 chars) |
+| URL param with junk | non-hex, 3 chars + case pairs | ~3.5–4.6 MB | ~25–65% (8–40 chars) | ~95% |
 
 With a non-hex charset most of the URL leaks as junk too (`https`, `example`, `callback`…), so URL params are ambiguous more often.
 
@@ -181,7 +185,7 @@ node server.js
 
 Then visit `http://localhost:3000` in your browser.
 
-Generated collector URLs abbreviate HTTP `127.0.0.1` to `127.1`, keeping the port: `http://127.1:3000`. Browsers normalize these to the same origin. `localhost` is preserved because it is a distinct origin for CSP and may resolve to IPv6. HTTPS hostnames, IPv6 addresses and external collectors are also preserved.
+Generated collector URLs use the shortest spelling of an HTTP IPv4 address, keeping the port: `127.0.0.1` becomes `http://127.1:3000`, and `192.168.1.10` becomes `http://3232235786:3000`. Browsers normalize these to the same origin. `localhost` is preserved because it is a distinct origin for CSP and may resolve to IPv6. HTTPS collectors, other hostnames and IPv6 addresses are also preserved.
 
 ### Configuration
 
@@ -197,7 +201,7 @@ Use the web UI to configure:
 | **end** | Known text immediately after the token |
 | **length** | Expected token length |
 | **charset** | hex (`0-9a-f`), alphanumeric (`A-Za-z0-9`), base64 (`A-Za-z0-9+/=`) or base64url (`A-Za-z0-9-_`). See [Charsets](#charsets) |
-| **window** | Hex: 4 chars (~99% accurate, ~4.03 MB) or 3 chars (~260 KB, longer tokens may give candidates). Other charsets: 3 chars plus case pairs (~3.2–4.2 MB) |
+| **window** | Hex: 4 chars (~99% accurate, ~3.5–4.2 MB) or 3 chars (~260–310 KB, longer tokens may give candidates). Other charsets: 3 chars plus case pairs (~3.2–4.7 MB) |
 | **host** | Hidden inputs only: which element fires the requests. `html:has()` (default) hosts on the root via `html:has(input…)`, which survives a missing or non-rendering next sibling, at the cost of one `:has()` test per rule. `next sibling (+)` uses `input+*` — smallest, but fails if the input has no rendering next sibling (e.g. it's the last child or another non-rendering element follows it). Anchors render themselves, so this is ignored for them. |
 
 ### Command line
@@ -228,7 +232,7 @@ frag blind extract --all --out payload.html     # or --field input:csrf --field 
 frag blind tokens --wait 60
 ```
 
-- **Addresses**: commands use the collector at `http://127.0.0.1:3000`; change it with `--server` or `FRAG_SERVER` (and `frag serve --port`). If the browser rendering the payload reaches the collector at a different address, pass that as `--collector https://…` when writing the payload.
+- **Addresses**: commands use the collector at `http://127.0.0.1:3000`; change it with `--server` or `FRAG_SERVER` (and `frag serve --port`). If the browser rendering the payload reaches the collector at a different address, pass that as `--collector https://…` when writing the payload. `--drop-scheme` makes payloads smaller when the target page uses the same scheme.
 - **Ambiguity**: every recovered token has an `ambiguous` flag. When it is true, `token` is only the first of the equally plausible `candidates`.
 - **State**: the collector holds one targeted and one blind configuration, shared with the web UI. Writing a payload replaces that mode's configuration and results.
 

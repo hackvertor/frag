@@ -54,6 +54,11 @@ and charset from it. It gives the most reliable answer.
 Payload files are up to tens of MB. Never print or read one; build pages with
 `cat`. The file is HTML (`<style>` elements), so insert it unchanged.
 
+If the payload is too big for the injection point, add `--drop-scheme` when the
+target page and the collector use the same scheme (6-10% smaller), or use
+`--window 3` for hex (over 90% smaller, but more ambiguous). Never use
+`--drop-scheme` with the `file://` recipe below: nothing would be extracted.
+
 Load every payload in a fresh page. For a local test page:
 
     { echo '<!doctype html>'; cat p.html target.html; } > test.html

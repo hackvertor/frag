@@ -177,6 +177,14 @@ test('cli: --collector and --out -', async () => {
   assert.equal(code, 0);
   assert.match(stdout, /^<style>.*url\(https:\/\/collector\.example\/x\/abc\).*<\/style>$/s);
   assert.equal(JSON.parse(stderr).bytes, Buffer.byteLength(stdout));
+
+  for (const args of [['payload', '--selector', 'a', '--length', '8', '--window', '3'], ['blind', 'recon'], ['blind', 'one-shot']]) {
+    const { code: ok, data } = await run(...args, '--drop-scheme', '--out', out);
+    assert.equal(ok, 0);
+    assert.equal(data.collector, base.replace('http://127.0.0.1', '//127.1'));
+    const css = fs.readFileSync(out, 'utf8');
+    assert.ok(css.includes(`url(${data.collector}/`) && !css.includes('http:'));
+  }
 });
 
 test('cli: bad usage exits 2 and leaves the collector alone', async () => {

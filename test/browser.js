@@ -88,7 +88,7 @@ const recovers = (built, value) => hits => {
   }
   const { config, contextChunks, contextCasePairs } = built;
   const result = stitchCharset(data, { charset: P.charsetOf(config.charset), windowSize: config.windowSize,
-    tokenLength: value.length, context: contextChunks, caseContext: contextCasePairs });
+    share: P.windowShare(config), tokenLength: value.length, context: contextChunks, caseContext: contextCasePairs });
   assert.equal(result && result.token, value, JSON.stringify(result));
   assert.equal(result.candidates, undefined, JSON.stringify(result));
 };
@@ -199,6 +199,30 @@ page(dataElements), true);
 targeted('localhost collector with same-origin CSP', { selector: 'a', attribute: 'href', tag: 'a', windowSize: 3,
   useStartsWith: true, useEndsWith: true }, secret, `<a href="${secret}">target</a>`);
 Object.assign(cases[cases.length - 1], { hostname: 'localhost', csp: "img-src 'self'" });
+
+// Windows sharing a property: Chrome must request only the last of each block,
+// and the token must still come back.
+const maskedSecret = '9abc0f7abc1e5d0000012';
+const maskedCfg = buildConfig({ ...PRESETS.hidden, tokenLength: maskedSecret.length });
+targeted('windows masked by a shared property', maskedCfg.config, maskedSecret,
+  `<input type="hidden" name="csrf" value="${maskedSecret}">`, hits => {
+    assert.ok(hits.has('abc1') && !hits.has('abc0') && !hits.has('0000'), 'masked windows are not requested');
+    recovers(maskedCfg, maskedSecret)(hits);
+  });
+
+// Collector URLs without a scheme take the page's.
+for (const [name, fields] of [['targeted'], ['blind', [{ id: 0, kind: 'input', name: 'csrf', host: 'html', windowSize: 3 }]]]) {
+  const cfg = buildConfig({ ...PRESETS.hidden, windowSize: 3 }).config;
+  const html = `<input type="hidden" name="csrf" value="${secret}">`;
+  if (fields) blind(`scheme-relative collector ${name}`, fields, html, page([el('input', { type: 'hidden', name: 'csrf', value: secret })]));
+  else targeted(`scheme-relative collector ${name}`, cfg, secret, html);
+  const { build } = cases[cases.length - 1];
+  cases[cases.length - 1].build = origin => {
+    const built = build(P.schemeRelative(origin));
+    assert.ok(!built.css.includes('http:') && built.css.includes('url(//127.1:'));
+    return built;
+  };
+}
 
 // Realistic full pages rendered in Chrome: the token sits in among ordinary
 // page chrome (headings, copy, other links, buttons), and we check the browser

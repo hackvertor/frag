@@ -81,11 +81,11 @@ function requests(doc, payload) {
 const reconHits = paths =>
   new Set([...paths].filter(p => p.startsWith('r/')).map(p => p.slice(2)));
 
-// Split /b/<id>/... paths into per-field leak data ("/" arrives as %2F).
+// Split /<id>/... paths into per-field leak data ("/" arrives as %2F).
 function fieldData(paths) {
   const fields = new Map();
   for (const p of paths) {
-    const m = p.match(/^b\/(\d+)\/(?:([serc])\/)?([\w+=%-]+)$/);
+    const m = p.match(/^(\d+)\/(?:([serc])\/)?([\w+=%-]+)$/);
     if (!m) continue;
     const id = Number(m[1]);
     if (!fields.has(id)) fields.set(id, { s: new Set(), e: new Set(), r: new Set(), m: new Set(), c: new Set() });
