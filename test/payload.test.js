@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../public/payload');
 const B = require('../public/blind');
-const { parsePayload, grams, leak } = require('./helpers');
+const { parsePayload, grams, leak, ruleCount } = require('./helpers');
 
 test('compact property names are valid, unique and separate from anchors', () => {
   const names = new Set();
@@ -37,8 +37,8 @@ test('attribute serialization chooses compact identifiers without changing value
     const css = P.generateCSS({ selector: 'a', attribute: 'href', tag: 'a',
       startContext: context, endContext: context, windowSize: 3 }, 'http://frag.test');
     const { data } = leak(parsePayload(css), context + 'abcdef01' + context);
-    assert.equal(data.start, 'ab');
-    assert.equal(data.end, '01');
+    assert.deepEqual(data.starts, ['ab']);
+    assert.deepEqual(data.ends, ['01']);
   }
 });
 
@@ -75,29 +75,26 @@ test('collector shortening preserves the port and leaves other origins intact', 
   }
 });
 
-test('only targeted 4-char hex windows share properties, in blocks of 4', () => {
-  assert.equal(P.windowShare({ charset: 'hex', windowSize: 4, tokenLength: 64 }), 4);
-  assert.equal(P.windowShare({}), 4, 'the defaults are 4-char hex');
-  for (const cfg of [{ windowSize: 3 }, { charset: 'alnum' }, { charset: 'base64' }, { charset: 'base64url' }, { tokenLength: 65 }]) {
-    assert.equal(P.windowShare(cfg), 1, JSON.stringify(cfg));
+test('every long window is in exactly one group, and groups are evenly filled', () => {
+  for (const [cfg, sizes] of [
+    [{ charset: 'hex', windowSize: 4 }, [16 ** 4]], [{ charset: 'hex', windowSize: 3 }, []],
+    [{ charset: 'alnum' }, [36 ** 3]], [{ charset: 'alnum', exact: true }, [62 ** 3]],
+    [{ charset: 'base64', exact: true }, [65 ** 3]], [{ charset: 'auto' }, [41 ** 3, 16 ** 4]],
+  ]) {
+    const plan = P.probePlan(cfg);
+    const probes = P.windowProbes(plan);
+    const paths = probes.map(p => p.path);
+    assert.equal(new Set(paths).size, paths.length, 'paths are unique');
+    assert.deepEqual(plan.levels.map(l => l.alphabet.length ** l.k), sizes);
+    const base = plan.base.alphabet.length ** plan.base.k;
+    assert.equal(probes.slice(base).reduce((n, p) => n + p.tests.length, 0), sizes.reduce((a, b) => a + b, 0));
+    for (const { tests, path } of probes.slice(base)) {
+      const id = parseInt(path.slice(2), 36);
+      const level = plan.levels.find(l => id >= l.offset && id < l.offset + l.groups);
+      for (const [, w] of tests) assert.equal(P.groupOf(w, level), id);
+      assert.ok(tests.length <= 5 * (level.alphabet.length ** level.k / level.groups), `group of ${tests.length}`);
+    }
   }
-  const cfg = { selector: 'a', attribute: 'href', tag: 'a', windowSize: 4, useStartsWith: true, useEndsWith: true };
-  const blocks = new Map();
-  for (const r of parsePayload(P.generateCSS(cfg, 'http://frag.test'))) {
-    if (r.t !== 'm') continue;
-    if (!blocks.has(r.prop)) blocks.set(r.prop, []);
-    blocks.get(r.prop).push(r.c);
-  }
-  assert.equal(blocks.size, 16 ** 4 / 4);
-  assert.deepEqual(blocks.get('a'), ['0000', '0001', '0002', '0003']);
-  for (const block of blocks.values()) {
-    assert.equal(block.length, 4);
-    assert.equal(new Set(block.map(w => w.slice(0, 3))).size, 1);
-    // Exactly the windows before the requested one may be masked by it.
-    block.forEach((w, i) => assert.deepEqual([...P.maskedWindows([w], P.CHARSETS.hex, 4)], block.slice(0, i)));
-  }
-  assert.deepEqual([...P.maskedWindows(['abc3', 'abc1'], P.CHARSETS.hex, 4)], ['abc0', 'abc2'], 'leaked windows are not masked');
-  assert.equal(P.maskedWindows(['abc3'], P.CHARSETS.hex, 1).size, 0);
 });
 
 test('sparse backgrounds include exactly the matched probes, or just none', () => {
@@ -107,10 +104,9 @@ test('sparse backgrounds include exactly the matched probes, or just none', () =
     const rules = parsePayload(css);
     for (const value of ['!', '0123456789abcdefabcd']) {
       const props = new Map();
+      const matches = { '*=': v => value.includes(v), '^=': v => value.startsWith(v), '$=': v => value.endsWith(v) };
       for (const r of rules) {
-        if (r.op === '*=' ? value.includes(r.value) : r.op === '^=' ? value.startsWith(r.value) : value.endsWith(r.value)) {
-          props.set(r.prop, `url(http://frag.test/${r.t === 'm' ? '' : r.t + '/'}${r.c}),`);
-        }
+        if (r.tests.some(t => matches[t.op](t.value))) props.set(r.prop, `url(http://frag.test/${r.path}),`);
       }
       const actual = new Set();
       for (const [, background] of css.matchAll(/background:([^;}]+)/g)) {
@@ -119,7 +115,9 @@ test('sparse backgrounds include exactly the matched probes, or just none', () =
         if (value === '!') assert.equal(resolved, 'none');
         for (const [, path] of resolved.matchAll(/url\(http:\/\/frag.test\/([^)]*)\)/g)) actual.add(path);
       }
-      const expected = value === '!' ? [] : [...grams(value, windowSize), 's/01', 'e/cd'];
+      const [level] = P.probePlan({ windowSize }).levels;
+      const groups = level ? [...grams(value, 4)].map(w => `g/${P.groupOf(w, level).toString(36)}`) : [];
+      const expected = value === '!' ? [] : [...grams(value, 3), ...groups, 's/00', 's/11', 'e/0c', 'e/1d'];
       assert.deepEqual(actual, new Set(expected));
     }
   }
@@ -136,15 +134,9 @@ test('charsets: alphabets, helpers and window sizes', () => {
   assert.equal(P.windowSizeFor('hex', 3), 3);
   assert.equal(P.windowSizeFor('hex', 'x'), 4);
   assert.equal(P.windowSizeFor('alnum', 4), 3, 'non-hex charsets only offer 3-char windows');
-  // Case pairs: every pair over the full alphabet with at least one letter.
-  assert.equal(P.caseBigrams(P.CHARSETS.hex).length, 0);
-  assert.equal(P.caseBigrams(P.CHARSETS.alnum).length, 62 ** 2 - 10 ** 2);
-  assert.equal(P.caseBigrams(P.CHARSETS.base64).length, 65 ** 2 - 13 ** 2);
-  for (const cs of Object.values(P.CHARSETS)) assert.equal(P.caseBigramCount(cs), P.caseBigrams(cs).length);
-  assert.deepEqual([...P.foldWindows('Token=AB/', P.CHARSETS.base64, 3)],
-    ['tok', 'oke', 'ken', 'en=', 'n=a', '=ab', 'ab/']);
-  assert.deepEqual([...P.foldWindows('callback?x', P.CHARSETS.hex, 3)], ['bac']);
-  assert.deepEqual([...P.caseBigramsIn('To+k3', P.CHARSETS.alnum)], ['To', 'k3']);
+  assert.deepEqual([...P.windowsIn('Token=AB/', P.alphabetOf(P.CHARSETS.base64), 3)],
+    ['Tok', 'oke', 'ken', 'en=', 'n=A', '=AB', 'AB/']);
+  assert.deepEqual([...P.windowsIn('callback?x', P.HEX, 3)], ['bac']);
   assert.equal(P.pathChunk('a/b/'), 'a%2Fb%2F');
   assert.equal(P.attributeTest('href', '*=', 'abc', true), '[href*=abc i]');
   assert.equal(P.attributeTest('href', '*=', '0ab', true), '[href*="0ab"i]');
@@ -154,30 +146,38 @@ test('charsets: alphabets, helpers and window sizes', () => {
   assert.equal(P.attributeTest('href', '*=', '-_9', true), '[href*=-_9]');
 });
 
-test('non-hex payloads: case-insensitive windows, case-sensitive pairs, encoded slashes', () => {
+test('non-hex payloads: pairs with their case, windows without unless exact, encoded slashes', () => {
   const cfg = { selector: 'a', attribute: 'href', tag: 'a', windowSize: 3, charset: 'base64',
     useStartsWith: true, useEndsWith: true };
-  const css = P.generateCSS(cfg, 'http://frag.test');
-  const rules = parsePayload(css);
-  assert.equal(rules.length, P.ruleCount(cfg));
-  assert.equal(rules.length, 39 ** 3 + 2 * 39 ** 2 + 65 ** 2 - 13 ** 2);
-  for (const r of rules) assert.equal(r.ci, r.t !== 'c' && /[a-z]/i.test(r.value), `${r.t}/${r.c}`);
-  assert.ok(css.includes('&[href*=a\\/b i]{--'), 'slash windows are matched');
-  assert.ok(css.includes('url(http://frag.test/a%2Fb),'), 'and sent as %2F');
-  assert.ok(css.includes('&[href*=aB]{--'));
-  assert.ok(css.includes('url(http://frag.test/c/aB),'));
-  // Hex payloads are unchanged: no flags, no case pairs.
-  const hex = P.generateCSS({ ...cfg, charset: 'hex' }, 'http://frag.test');
-  assert.ok(!/ i\]|"i\]|\/c\//.test(hex));
-  assert.equal(parsePayload(hex).length, 16 ** 3 + 2 * 16 ** 2);
+  for (const exact of [false, true]) {
+    const css = P.generateCSS({ ...cfg, exact }, 'http://frag.test');
+    const rules = parsePayload(css);
+    assert.equal(rules.length, ruleCount({ ...cfg, exact }));
+    for (const r of rules) {
+      const caseless = r.t === 's' || r.t === 'e' || (r.t === 'g' && !exact);
+      for (const t of r.tests) assert.equal(t.ci, caseless && /[a-z]/i.test(t.value), `${r.path} ${t.value}`);
+    }
+    const count = t => rules.filter(r => r.t === t).reduce((n, r) => n + r.tests.length, 0);
+    assert.equal(count('w'), 65 ** 2);
+    assert.equal(count('g'), exact ? 65 ** 3 : 39 ** 3);
+    assert.ok(css.includes('&[href*=a\\/]{--') && css.includes('url(http://frag.test/a%2F),'), 'slashes are sent as %2F');
+    assert.ok(css.includes('&[href*=aB]{--') && css.includes('url(http://frag.test/aB),'));
+    assert.equal(css.includes('[href*=aBc]'), exact);
+    assert.equal(css.includes('[href*=abc i]'), !exact);
+  }
+  // `exact` means nothing for hex.
+  const hex = { ...cfg, charset: 'hex', windowSize: 4 };
+  assert.equal(P.generateCSS({ ...hex, exact: true }, 'http://frag.test'), P.generateCSS(hex, 'http://frag.test'));
 });
 
-test('non-hex sparse backgrounds include exactly the matched probes', () => {
+test('non-hex requests are exactly those for the value', () => {
   const cfg = { selector: 'a', attribute: 'href', tag: 'a', windowSize: 3, charset: 'alnum',
     useStartsWith: true, useEndsWith: true };
-  const css = P.generateCSS(cfg, 'http://frag.test');
-  const value = 'Ab3dE';
-  const { requests } = leak(parsePayload(css), value);
-  const got = new Set(requests.map(r => (r.t === 'm' ? '' : r.t + '/') + r.c));
-  assert.deepEqual(got, new Set(['s/ab', 'ab3', 'b3d', '3de', 'c/Ab', 'c/b3', 'c/3d', 'c/dE', 'e/de']));
+  for (const exact of [false, true]) {
+    const { requests } = leak(parsePayload(P.generateCSS({ ...cfg, exact }, 'http://frag.test')), 'Ab3dE');
+    const [level] = P.probePlan({ ...cfg, exact }).levels;
+    const groups = ['Ab3', 'b3d', '3dE'].map(w => `g/${P.groupOf(exact ? w : w.toLowerCase(), level).toString(36)}`);
+    assert.deepEqual(new Set(requests.map(q => q.path)),
+      new Set(['s/0a', 's/1b', 'Ab', 'b3', '3d', 'dE', ...groups, 'e/0d', 'e/1e']));
+  }
 });

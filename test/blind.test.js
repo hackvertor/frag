@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 
 const B = require('../public/blind');
 const P = require('../public/payload');
-const { stitchUnknownLength, stitchCharset } = require('../lib/stitch');
+const { stitch } = require('../lib/stitch');
 const { SEED, rng } = require('./helpers');
 const { el, page, requests, reconHits, fieldData } = require('./blind-helpers');
 
@@ -20,14 +20,10 @@ const WHOLE = new Set(['input', 'meta', 'data']);
 function extractOne(doc, field) {
   const payload = B.extractPayload([{ id: 0, ...field }]);
   const data = fieldData(requests(doc, payload)).get(0);
-  if (!data) return null;
-  return stitchCharset(data, {
-    charset: P.charsetOf(field.charset),
-    unknownLength: true,
-    windowSize: P.windowSizeFor(field.charset, field.windowSize),
-    whole: WHOLE.has(field.kind),
-  });
+  return data ? solve(data, field) : null;
 }
+
+const solve = (data, field) => stitch(data, { ...field, whole: WHOLE.has(field.kind) });
 
 // Random tokens and junk in a charset (base64 padding only ends a value).
 const charsOf = charset => P.alphabetOf(P.charsetOf(charset)).replace(charset === 'base64' ? '=' : '', '');
@@ -145,15 +141,17 @@ test('rendered CSS has exactly one declaration per rule, with the expected selec
   const extract = B.extractPayload(fields);
   const out = B.generateBlindCSS(fields, 'http://frag.test');
   assert.equal(out.match(/\{--[\w-]+:url\(/g).length, extract.rules.length);
-  assert.ok(out.includes('input:is([name=csrf i]){form:has(>&[value^="00"]){--s0-:url(http://frag.test/0/s/00),}'));
-  // Start probes share a declaration; nested windows need no extra :is().
-  assert.ok(out.includes('a:is([href*=code\\= i]){&:is([href*="?code=00"i],[href*="&code=00"i])'));
-  assert.ok(out.includes('&:is([href*="?code=ab"i],[href*="&code=ab"i]){--s2-:url(http://frag.test/2/s/ab),}'));
-  assert.ok(out.includes('&[href*=ab\\&]{--e2-ab:url(http://frag.test/2/e/ab),}'));
+  assert.ok(out.includes('input:is([name=csrf i]){form:has(>&[value^="0"]){--s0_0-:url(http://frag.test/0/s/00),}'));
+  // Every way of writing a param's start shares one rule, as does everything
+  // that can come before its second char; single tests need no :is().
+  assert.ok(out.includes('a:is([href*=code\\= i]){&:is([href*="?code=0"i],[href*="&code=0"i]){--s0_2-:url(http://frag.test/2/s/00),}'));
+  assert.ok(out.includes('&:is([href*="?code=0b"i],[href*="&code=0b"i],[href*="?code=1b"i],'));
+  assert.ok(out.includes('&[href*=ab\\&]{--e2-ab:url(http://frag.test/2/t/ab),}'));
   // Both form fields share one `background` on the form.
   assert.equal(out.match(/(^|\})form\{background:/g).length, 1);
-  // 4-char windows need the pseudo-elements too.
-  const big = B.generateBlindCSS([{ id: 0, kind: 'meta', name: 'csrf-token', host: 'self', windowSize: 4 }], 'http://frag.test');
+  // Several big fields on one host need its pseudo-elements too.
+  const big = B.generateBlindCSS(B.META_NAMES.slice(0, 4)
+    .map((name, id) => ({ id, kind: 'meta', name, host: 'self', windowSize: 4 })), 'http://frag.test');
   assert.ok(big.includes('meta::before{content:"";display:inline-block;background:'));
 });
 
@@ -162,7 +160,7 @@ test('extract URLs are namespaced by field and carry no duplicate props', () => 
     { id: 0, kind: 'input', name: 'csrf', host: 'html', windowSize: 3 },
     { id: 5, kind: 'data', name: 'data-token', host: 'self', windowSize: 3 },
   ]);
-  for (const r of extract.rules) assert.match(r.path, /^(0|5)\/((s|e|r)\/[0-9a-f]{2}|[0-9a-f]{3})$/);
+  for (const r of extract.rules) assert.match(r.path, /^(0|5)\/((s|e)\/[01][0-9a-f]|[0-9a-f]{3})$/);
   const windowProps = extract.rules.filter(r => /^\d+\/[0-9a-f]{3}$/.test(r.path)).map(r => r.prop);
   assert.equal(new Set(windowProps).size, windowProps.length);
 });
@@ -170,28 +168,34 @@ test('extract URLs are namespaced by field and carry no duplicate props', () => 
 test('one-shot rejects a combined host that exceeds its layer capacity', () => {
   const cfg = { targets: ['input'] };
   const fields = B.oneShotFields(cfg);
-  assert.throws(() => B.oneShotPayload([...fields, { ...fields[0], id: fields[0].id + 1 }], cfg),
+  const many = Array.from({ length: 6 }, (_, i) => ({ ...fields[0], id: i }));
+  assert.throws(() => B.oneShotPayload(many, cfg),
     /one-shot host html needs \d+ layers \(limit 75000\)/);
 });
 
-test('non-hex extract payloads: case pairs, encoded slashes and valid, unique props', () => {
+test('non-hex extract payloads: pairs with their case, encoded slashes and valid, unique props', () => {
   const extract = B.extractPayload([
     { id: 0, kind: 'a', name: 'code', host: 'self', windowSize: 3, charset: 'base64' },
-    { id: 1, kind: 'input', name: 'csrf', host: 'form', windowSize: 4, charset: 'alnum' },
+    { id: 1, kind: 'input', name: 'csrf', host: 'form', windowSize: 3, charset: 'alnum', exact: true },
   ]);
   const paths = extract.rules.map(r => r.path);
-  assert.ok(paths.includes('0/c/aB') && paths.includes('0/c/%2FA') && paths.includes('0/a%2Fb'));
-  assert.ok(paths.includes('0/e/%2F%2F') && paths.includes('0/r/+='));
-  assert.ok(paths.includes('1/abc') && !paths.includes('1/abcd'), 'non-hex fields use 3-char windows');
+  for (const path of ['0/aB', '0/%2FA', '0/12', '0/g/0', '0/s/0%2F', '0/t/%2F%2F', '0/r/+=', '1/aB', '1/g/0', '1/e/1z']) {
+    assert.ok(paths.includes(path), path);
+  }
+  assert.ok(!paths.some(p => /^1\/(t|r)\//.test(p)), 'whole values have one start and end');
+  const seen = { 0: 0, 1: 0 };
   for (const r of extract.rules) {
     assert.match(r.prop, /^[\w-]+$/, `property name ${r.prop}`);
-    assert.match(r.path, /^[01]\/((s|e|r|c)\/)?[\w+=%-]+$/);
-    // Windows and anchors are case-insensitive, case pairs are not.
-    const tests = [...(r.test.attrs || []), ...(r.test.is || [])];
-    assert.ok(tests.every(t => Boolean(t[3]) === !r.path.includes('/c/')), r.path);
+    assert.match(r.path, /^[01]\/([setrg]\/)?[\w+=%-]+$/);
+    // Only the pairs and exact windows are case-sensitive.
+    const [, id, type] = r.path.match(/^(\d)\/(?:([setrg])\/)?/);
+    const caseless = type !== undefined && !(type === 'g' && id === '1');
+    assert.ok(r.test.any.every(t => Boolean(t[3]) === caseless), r.path);
+    if (type === 'g') seen[id] += r.test.any.length;
   }
-  // Window and case-pair props are never shared.
-  const own = extract.rules.filter(r => !/\/[ser]\//.test(r.path)).map(r => r.prop);
+  assert.deepEqual(seen, { 0: 39 ** 3, 1: 62 ** 3 }, 'every window is in a group');
+  // Window and group props are never shared.
+  const own = extract.rules.filter(r => !/\/[setr]\//.test(r.path)).map(r => r.prop);
   assert.equal(new Set(own).size, own.length);
   const css = B.render(extract, 'http://frag.test');
   assert.equal(css.match(/\{--[\w-]+:url\(/g).length, extract.rules.length);
@@ -272,15 +276,17 @@ for (const sc of WHOLE_SCENARIOS) {
 // which are about as sparse as hex 4-char windows, plus case pairs.
 const CHARSET_WHOLE_EXPECT = { lengths: [6, 64], step: 3, listed: 0.97, single: 0.7 };
 
+const EXACT_WHOLE_EXPECT = { ...CHARSET_WHOLE_EXPECT, listed: 1, single: 0.75 };
+
 for (const sc of WHOLE_SCENARIOS) {
-  for (const charset of CASED) {
-    test(`unknown-length extraction: ${sc.name}, ${charset}`, t => {
+  for (const [charset, exact] of CASED.flatMap(c => [[c, false], [c, true]])) {
+    test(`unknown-length extraction: ${sc.name}, ${charset}${exact ? ', exact case' : ''}`, t => {
       const r = rng(SEED + 5000 + CASED.indexOf(charset) * 10 + WHOLE_SCENARIOS.indexOf(sc));
-      const { lengths: [min, max], step, ...expect } = CHARSET_WHOLE_EXPECT;
+      const { lengths: [min, max], step, ...expect } = exact ? EXACT_WHOLE_EXPECT : CHARSET_WHOLE_EXPECT;
       let runs = 0, listedN = 0, singleN = 0;
       for (let length = min; length <= max; length += step) {
         const secret = r.chars(charsOf(charset), length);
-        const res = extractOne(sc.doc(secret, r), { ...sc.field, windowSize: 3, charset });
+        const res = extractOne(sc.doc(secret, r), { ...sc.field, windowSize: 3, charset, exact });
         runs++;
         listedN += listed(res, secret);
         singleN += single(res, secret);
@@ -332,11 +338,13 @@ for (const kind of ['a', 'form']) {
 // The single-guess rate varies a lot between seeds (~25-65%).
 const CHARSET_URL_EXPECT = { lengths: [8, 40], listed: 0.85, single: 0.15 };
 
+const EXACT_URL_EXPECT = { ...CHARSET_URL_EXPECT, listed: 0.93, single: 0.5 };
+
 for (const kind of ['a', 'form']) {
-  for (const charset of CASED) {
-    test(`unknown-length extraction: ${kind} URL param with ${charset} junk`, t => {
+  for (const [charset, exact] of CASED.flatMap(c => [[c, false], [c, true]])) {
+    test(`unknown-length extraction: ${kind} URL param with ${charset} junk${exact ? ', exact case' : ''}`, t => {
       const r = rng(SEED + 6000 + CASED.indexOf(charset) * 10 + kind.length);
-      const { lengths: [min, max], ...expect } = CHARSET_URL_EXPECT;
+      const { lengths: [min, max], ...expect } = exact ? EXACT_URL_EXPECT : CHARSET_URL_EXPECT;
       const chars = n => r.chars(charsOf(charset), n);
       let runs = 0, listedN = 0, singleN = 0;
       for (let length = min; length <= max; length += 4) {
@@ -345,7 +353,7 @@ for (const kind of ['a', 'form']) {
           const url = `https://example.com/m/callback/email?state=${chars(r.int(4, 20))}` +
             `&token=${secret}&operation=login&x=${chars(r.int(4, 40))}`;
           const doc = page([kind === 'a' ? el('a', { href: url }) : el('form', { action: url })]);
-          const res = extractOne(doc, { kind, name: 'token', host: 'self', windowSize: 3, charset });
+          const res = extractOne(doc, { kind, name: 'token', host: 'self', windowSize: 3, charset, exact });
           runs++;
           listedN += listed(res, secret);
           singleN += single(res, secret);
@@ -387,7 +395,7 @@ test('several fields in one payload, including two in the same form', () => {
   ];
   const data = fieldData(requests(doc, B.extractPayload(fields)));
   for (const field of fields) {
-    const res = stitchUnknownLength(data.get(field.id), { windowSize: 4, whole: field.kind !== 'a' });
+    const res = solve(data.get(field.id), field);
     assert.ok(listed(res, secrets[field.id]), `${field.name}: ${JSON.stringify(res)}`);
   }
 });
@@ -407,76 +415,69 @@ test('a value outside the chosen charset gives no token rather than a wrong one'
 // --- capacity ----------------------------------------------------------------------
 
 test('fields move to a fallback host when theirs is full, and error when nothing fits', () => {
-  const input = (id, name, windowSize = 4) => ({ id, kind: 'input', name, host: 'form', windowSize });
-  const two = B.assignHosts([input(0, 'csrf'), input(1, 'nonce')]);
-  assert.deepEqual(two.fields.map(f => f.host), ['form', 'html']);
-  assert.match(B.assignHosts([input(0, 'csrf'), input(1, 'nonce'), input(2, '_token')]).error, /no room for _token/);
-  // Recon put it on html because its form doesn't render: never moved to form.
-  assert.deepEqual(B.assignHosts([{ ...input(0, 'csrf'), host: 'html' }]).fields[0].host, 'html');
-  // 3-char fields are small enough to share.
-  const many = B.INPUT_NAMES.slice(0, 16).map((name, id) => input(id, name, 3));
-  assert.ok(B.assignHosts(many).fields.every(f => f.host === 'form'));
-
-  // Both 4-char inputs are still recovered from the page.
-  const r = rng(SEED + 4000);
-  const secrets = [r.hex(40), r.hex(40)];
-  const form = el('form', {});
-  const doc = page([
-    form,
-    el('input', { type: 'hidden', name: 'csrf', value: secrets[0] }, { form }),
-    el('input', { type: 'hidden', name: 'nonce', value: secrets[1] }, { form }),
-  ]);
-  const data = fieldData(requests(doc, B.extractPayload(two.fields)));
-  for (const f of two.fields) {
-    assert.ok(listed(stitchUnknownLength(data.get(f.id), { windowSize: 4 }), secrets[f.id]), f.name);
+  const input = (id, options) => ({ id, kind: 'input', name: B.INPUT_NAMES[id], host: 'form', ...options });
+  for (const [options, perHost] of [[{ windowSize: 4 }, 9], [{ windowSize: 3 }, 18],
+    ...CASED.flatMap(charset => [[{ charset }, 6], [{ charset, exact: true }, 6]])]) {
+    const fields = n => Array.from({ length: n }, (_, id) => input(id, options));
+    const full = B.assignHosts(fields(2 * perHost)).fields;
+    assert.deepEqual(full.map(f => f.host), [...Array(perHost).fill('form'), ...Array(perHost).fill('html')], JSON.stringify(options));
+    assert.match(B.assignHosts(fields(2 * perHost + 1)).error, new RegExp(`no room for ${B.INPUT_NAMES[2 * perHost]}`));
+    // Recon put it on html because its form doesn't render: never moved to form.
+    assert.equal(B.assignHosts([{ ...input(0, options), host: 'html' }]).fields[0].host, 'html');
+    // A full host's payload really does fit.
+    assert.doesNotThrow(() => B.generateBlindCSS(full, 'http://frag.test'));
+  }
+  // URL params have more start and end probes.
+  for (const charset of CASED) {
+    const fields = B.URL_PARAMS.slice(0, 4).map((name, id) => ({ id, kind: 'a', name, host: 'self', charset }));
+    assert.doesNotThrow(() => B.generateBlindCSS(B.assignHosts(fields).fields, 'http://frag.test'));
   }
 });
 
-test('a non-hex field takes a whole host, like a 4-char hex field', () => {
-  const input = (id, name, charset) => ({ id, kind: 'input', name, host: 'form', windowSize: 3, charset });
-  for (const charset of CASED) {
-    const two = B.assignHosts([input(0, 'csrf', charset), input(1, 'nonce', charset)]);
-    assert.deepEqual(two.fields.map(f => f.host), ['form', 'html'], charset);
-    assert.match(B.assignHosts([input(0, 'csrf', charset), input(1, 'nonce', charset), input(2, '_token', charset)]).error,
-      /no room for _token/);
-  }
-  // Every non-hex field, even a URL param, fits within one element's boxes.
-  for (const charset of CASED) {
-    const fields = [{ id: 0, kind: 'a', name: 'code', host: 'self', windowSize: 3, charset }];
-    assert.doesNotThrow(() => B.generateBlindCSS(fields, 'http://frag.test'));
-  }
-
-  // Both inputs are recovered, case included.
+test('fields sharing a host are all recovered, in different charsets', () => {
   const r = rng(SEED + 4001);
-  const secrets = [r.chars(charsOf('base64'), 40), r.chars(charsOf('alnum'), 32)];
   const form = el('form', {});
-  const doc = page([
-    form,
-    el('input', { type: 'hidden', name: 'csrf', value: secrets[0] }, { form }),
-    el('input', { type: 'hidden', name: 'nonce', value: secrets[1] }, { form }),
-  ]);
-  const fields = B.assignHosts([input(0, 'csrf', 'base64'), input(1, 'nonce', 'alnum')]).fields;
-  const data = fieldData(requests(doc, B.extractPayload(fields)));
-  for (const f of fields) {
-    const res = stitchCharset(data.get(f.id), { charset: P.charsetOf(f.charset), unknownLength: true, windowSize: 3 });
-    assert.ok(listed(res, secrets[f.id]), `${f.name}: ${JSON.stringify(res)}`);
+  const fields = [['csrf', 'hex'], ['nonce', 'base64'], ['_token', 'alnum', true]].map(([name, charset, exact], id) =>
+    ({ id, kind: 'input', name, host: 'form', windowSize: charset === 'hex' ? 4 : 3, charset, exact,
+      secret: r.chars(charsOf(charset), 40) }));
+  const doc = page([form, ...fields.map(f => el('input', { type: 'hidden', name: f.name, value: f.secret }, { form }))]);
+  const assigned = B.assignHosts(fields).fields;
+  assert.ok(assigned.every(f => f.host === 'form'));
+  const data = fieldData(requests(doc, B.extractPayload(assigned)));
+  for (const f of assigned) assert.ok(listed(solve(data.get(f.id), f), f.secret), f.name);
+});
+
+test('one-shot lanes recover any charset, long hex values included', () => {
+  const r = rng(SEED + 4002);
+  const cfg = { targets: ['input'] };
+  const [lane] = B.oneShotFields(cfg);
+  const payload = B.extractPayload([lane]);
+  let singles = 0;
+  const hexes = Array.from({ length: 20 }, () => ['hex', r.hex(40)]);
+  for (const [valueCharset, secret] of [...hexes, ...CASED.map(c => [c, r.chars(charsOf(c), 32)])]) {
+    const doc = page([el('input', { type: 'hidden', name: 'csrf', value: secret })]);
+    const res = stitch(fieldData(requests(doc, payload)).get(0), { ...lane, valueCharset, whole: true });
+    assert.ok(listed(res, secret), `${valueCharset} ${secret}: ${JSON.stringify(res)}`);
+    if (valueCharset === 'hex') singles += single(res, secret);
   }
+  // With 3-char windows alone only about a quarter had a single answer.
+  assert.ok(singles >= 17, `single ${singles}/20`);
 });
 
 test('payloads too big for one stylesheet are split below Chrome\'s 2^18 rule limit', () => {
-  const fields = B.assignHosts([
-    { id: 0, kind: 'input', name: 'csrf', host: 'form', windowSize: 4 },
-    { id: 1, kind: 'meta', name: 'csrf-token', host: 'self', windowSize: 4 },
-    { id: 2, kind: 'data', name: 'data-api-key', host: 'self', windowSize: 4 },
-    { id: 3, kind: 'a', name: 'code', host: 'self', windowSize: 4 },
-  ]).fields;
-  const css = B.generateBlindCSS(fields, 'http://frag.test');
+  // No selection of fields gets this big, so make up a payload that does.
+  const group = { tag: 'a', attrs: [['href']] };
+  const rules = Array.from({ length: 260000 }, (_, i) => {
+    const test = { any: [['href', '*=', `x${i}`]] };
+    return { scope: 'self', match: { ...group, ...test }, group, test, prop: P.shortName(i), path: `0/${i}` };
+  });
+  const css = B.render({ rules, hosts: [{ scope: 'self', match: { tag: 'a' }, props: ['a'] }] }, 'http://frag.test');
   const sheets = css.split('</style><style>');
   assert.equal(sheets.length, 2);
   for (const sheet of sheets) {
     assert.ok(sheet.match(/\{/g).length <= 250000);
     assert.equal(sheet.match(/\{/g).length, sheet.match(/\}/g).length, 'nesting closes within each sheet');
   }
-  assert.ok(sheets[1].startsWith('a:is([href*=code\\= i]){&['), 'split field reopens its selector');
-  assert.equal(css.match(/\{--[\w-]+:url\(/g).length, B.extractPayload(fields).rules.length);
+  assert.ok(sheets[1].startsWith('a:is([href]){&['), 'split field reopens its selector');
+  assert.equal(css.match(/\{--[\w-]+:url\(/g).length, rules.length);
 });

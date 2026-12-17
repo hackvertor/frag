@@ -12,8 +12,8 @@ const { once } = require('node:events');
 const P = require('../public/payload');
 const B = require('../public/blind');
 const { buildConfig, PRESETS } = require('../server');
-const { parsePayload, leak } = require('./helpers');
-const { stitchCharset } = require('../lib/stitch');
+const { parsePayload, leak, leaksFrom, ruleCount } = require('./helpers');
+const { stitch } = require('../lib/stitch');
 const { el, page, requests } = require('./blind-helpers');
 
 const escapeHTML = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -23,9 +23,8 @@ const cases = [];
 function targeted(name, cfg, value, html, verify) {
   cases.push({ name, html, verify, build(origin) {
     const css = P.generateCSS(cfg, origin);
-    const expected = new Set(leak(parsePayload(css), value).requests
-      .map(r => (r.t === 'm' ? '' : r.t + '/') + P.pathChunk(r.c)));
-    return { css, expected, probeCount: P.ruleCount(cfg) };
+    const expected = new Set(leak(parsePayload(css), value).requests.map(r => r.path));
+    return { css, expected, probeCount: ruleCount(cfg) };
   } });
 }
 
@@ -76,38 +75,31 @@ const charsetSecrets = {
   base64url: 'Ab3d-fG_9JkL-N0pQrSt_vWx-z12345678',
 };
 // Stitch the token from the requests Chrome actually made, as the server does.
-const recovers = (built, value) => hits => {
-  const data = { chunks: [], pairs: [] };
-  for (const hit of hits) {
-    const [, t, c] = hit.match(/^(?:([sec])\/)?(.*)$/);
-    const chunk = decodeURIComponent(c);
-    if (t === 's') data.start = chunk;
-    else if (t === 'e') data.end = chunk;
-    else if (t === 'c') data.pairs.push(chunk);
-    else data.chunks.push(chunk);
-  }
-  const { config, contextChunks, contextCasePairs } = built;
-  const result = stitchCharset(data, { charset: P.charsetOf(config.charset), windowSize: config.windowSize,
-    share: P.windowShare(config), tokenLength: value.length, context: contextChunks, caseContext: contextCasePairs });
+const recovers = ({ config, known }, value) => hits => {
+  const result = stitch(leaksFrom(hits), { ...config, known, tokenLength: value.length });
   assert.equal(result && result.token, value, JSON.stringify(result));
   assert.equal(result.candidates, undefined, JSON.stringify(result));
 };
 for (const [charset, value] of Object.entries(charsetSecrets)) {
-  const anchor = buildConfig({ ...PRESETS.anchor, charset, tokenLength: value.length });
-  const href = 'https://example.com/m/callback/email?token=' + value + '&operation=login&x=LoGiN';
-  targeted(`anchor ${charset}`, anchor.config, href, `<a href="${escapeHTML(href)}">target</a>`, recovers(anchor, value));
-  for (const hostMode of ['sibling', 'has']) {
-    const built = buildConfig({ ...PRESETS.hidden, hostMode, charset, tokenLength: value.length });
-    targeted(`hidden ${hostMode} ${charset}`, built.config, value,
-      `<input type="hidden" name="csrf" value="${escapeHTML(value)}"><span>host</span>`, recovers(built, value));
+  for (const exact of [false, true]) {
+    const label = charset + (exact ? ' exact' : '');
+    const anchor = buildConfig({ ...PRESETS.anchor, charset, exact, tokenLength: value.length });
+    const href = 'https://example.com/m/callback/email?token=' + value + '&operation=login&x=LoGiN';
+    targeted(`anchor ${label}`, anchor.config, href, `<a href="${escapeHTML(href)}">target</a>`, recovers(anchor, value));
+    for (const hostMode of ['sibling', 'has']) {
+      const built = buildConfig({ ...PRESETS.hidden, hostMode, charset, exact, tokenLength: value.length });
+      targeted(`hidden ${hostMode} ${label}`, built.config, value,
+        `<input type="hidden" name="csrf" value="${escapeHTML(value)}"><span>host</span>`, recovers(built, value));
+    }
+    const form = el('form');
+    blind(`blind input form ${label}`,
+      [{ id: 0, kind: 'input', name: 'csrf', host: 'form', windowSize: 3, charset, exact }],
+      `<form><input type="hidden" name="CSRF" value="${escapeHTML(value)}"><span>host</span></form>`,
+      page([form, el('input', { type: 'hidden', name: 'CSRF', value }, { form })]));
+    const url = `https://example.com/?code=${value}&x=CafeBabe`;
+    blind(`blind a ${label}`, [{ id: 0, kind: 'a', name: 'code', host: 'self', windowSize: 3, charset, exact }],
+      `<a href="${escapeHTML(url)}">host</a>`, page([el('a', { href: url })]));
   }
-  const form = el('form');
-  blind(`blind input form ${charset}`, [{ id: 0, kind: 'input', name: 'csrf', host: 'form', windowSize: 3, charset }],
-    `<form><input type="hidden" name="CSRF" value="${escapeHTML(value)}"><span>host</span></form>`,
-    page([form, el('input', { type: 'hidden', name: 'CSRF', value }, { form })]));
-  const url = `https://example.com/?code=${value}&x=CafeBabe`;
-  blind(`blind a ${charset}`, [{ id: 0, kind: 'a', name: 'code', host: 'self', windowSize: 3, charset }],
-    `<a href="${escapeHTML(url)}">host</a>`, page([el('a', { href: url })]));
 }
 // Numeric and symbol-only probes omit the redundant case-insensitive flag.
 // Check both their HTTP requests and reconstruction without any case pairs.
@@ -199,16 +191,6 @@ page(dataElements), true);
 targeted('localhost collector with same-origin CSP', { selector: 'a', attribute: 'href', tag: 'a', windowSize: 3,
   useStartsWith: true, useEndsWith: true }, secret, `<a href="${secret}">target</a>`);
 Object.assign(cases[cases.length - 1], { hostname: 'localhost', csp: "img-src 'self'" });
-
-// Windows sharing a property: Chrome must request only the last of each block,
-// and the token must still come back.
-const maskedSecret = '9abc0f7abc1e5d0000012';
-const maskedCfg = buildConfig({ ...PRESETS.hidden, tokenLength: maskedSecret.length });
-targeted('windows masked by a shared property', maskedCfg.config, maskedSecret,
-  `<input type="hidden" name="csrf" value="${maskedSecret}">`, hits => {
-    assert.ok(hits.has('abc1') && !hits.has('abc0') && !hits.has('0000'), 'masked windows are not requested');
-    recovers(maskedCfg, maskedSecret)(hits);
-  });
 
 // Collector URLs without a scheme take the page's.
 for (const [name, fields] of [['targeted'], ['blind', [{ id: 0, kind: 'input', name: 'csrf', host: 'html', windowSize: 3 }]]]) {

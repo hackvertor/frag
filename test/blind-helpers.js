@@ -8,6 +8,8 @@
 // (hidden inputs and display:none forms don't). <meta> renders because the
 // payload sets head,meta{display:block}.
 
+const { leaksFrom } = require('./helpers');
+
 function el(tag, attrs = {}, { form = null, rendered } = {}) {
   const hidden = tag === 'input' && String(attrs.type).toLowerCase() === 'hidden';
   return { tag, attrs, form, rendered: rendered ?? !hidden };
@@ -39,6 +41,7 @@ function matches(element, m) {
   if (m.tag && element.tag !== m.tag) return false;
   if (!(m.attrs || []).every(t => passes(element, t))) return false;
   if (m.is && m.is.length && !m.is.some(t => passes(element, t))) return false;
+  if (m.any && !m.any.some(t => passes(element, t))) return false;
   if (m.not && m.not.some(t => passes(element, t))) return false;
   return true;
 }
@@ -81,21 +84,17 @@ function requests(doc, payload) {
 const reconHits = paths =>
   new Set([...paths].filter(p => p.startsWith('r/')).map(p => p.slice(2)));
 
-// Split /<id>/... paths into per-field leak data ("/" arrives as %2F).
+// Split /<id>/... paths into what the server would collect for each field.
 function fieldData(paths) {
   const fields = new Map();
   for (const p of paths) {
-    const m = p.match(/^(\d+)\/(?:([serc])\/)?([\w+=%-]+)$/);
+    const m = p.match(/^(\d+)\/(.+)$/);
     if (!m) continue;
     const id = Number(m[1]);
-    if (!fields.has(id)) fields.set(id, { s: new Set(), e: new Set(), r: new Set(), m: new Set(), c: new Set() });
-    fields.get(id)[m[2] || 'm'].add(decodeURIComponent(m[3]));
+    if (!fields.has(id)) fields.set(id, []);
+    fields.get(id).push(m[2]);
   }
-  const out = new Map();
-  for (const [id, f] of fields) {
-    out.set(id, { starts: [...f.s], ends: [...f.e], runStarts: [...f.r], chunks: [...f.m], pairs: [...f.c] });
-  }
-  return out;
+  return new Map([...fields].map(([id, list]) => [id, leaksFrom(list)]));
 }
 
 module.exports = { el, page, matches, requests, reconHits, fieldData };

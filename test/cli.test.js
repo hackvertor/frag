@@ -11,7 +11,6 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 
-const { pathChunk } = require('../public/payload');
 const B = require('../public/blind');
 const { SEED, rng, leak, parsePayload } = require('./helpers');
 const { el, page, requests } = require('./blind-helpers');
@@ -37,7 +36,7 @@ async function run(...args) {
 
 const get = route => fetch(`${base}/${route}`).then(r => r.arrayBuffer());
 const inject = value => Promise.all(leak(parsePayload(fs.readFileSync(out, 'utf8')), value).requests
-  .map(({ t, c }) => get((t === 'm' ? '' : t + '/') + pathChunk(c))));
+  .map(({ path }) => get(path)));
 const injectBlind = (doc, payload) => Promise.all([...requests(doc, payload)].map(get));
 
 test.before(async () => {
@@ -74,7 +73,14 @@ test('cli: targeted anchor and hidden input', async () => {
   const mixed = 'Ab3d+fG/9JkL=N0pQrSt+vWx/z1234567=';
   const hidden = await run('payload', '--selector', 'input[name="csrf"]', '--length', String(mixed.length),
     '--charset', 'base64', '--out', out);
-  assert.deepEqual([hidden.data.attribute, hidden.data.host, hidden.data.window], ['value', 'has', 3]);
+  assert.deepEqual([hidden.data.attribute, hidden.data.host, hidden.data.window, hidden.data.exact], ['value', 'has', 3, false]);
+  await inject(mixed);
+  assert.equal((await run('token', '--wait', '20')).data.token, mixed);
+
+  const exact = await run('payload', '--selector', 'input[name="csrf"]', '--length', String(mixed.length),
+    '--charset', 'base64', '--exact', '--out', out);
+  assert.equal(exact.data.exact, true);
+  assert.ok(exact.data.bytes > 2 * hidden.data.bytes);
   await inject(mixed);
   assert.equal((await run('token', '--wait', '20')).data.token, mixed);
 });
@@ -130,8 +136,10 @@ test('cli: blind recon, fields, extract, tokens', async () => {
     assert.equal(bad.code, 2, field);
     assert.match(bad.error, message);
   }
-  const one = await run('blind', 'extract', '--field', 'a:code:alnum', '--out', out);
-  assert.deepEqual(one.data.fields.map(f => [f.name, f.charset, f.window]), [['code', 'alnum', 3]]);
+  for (const exact of [false, true]) {
+    const one = await run('blind', 'extract', '--field', 'a:code:alnum', ...(exact ? ['--exact'] : []), '--out', out);
+    assert.deepEqual(one.data.fields.map(f => [f.name, f.charset, f.window, f.exact]), [['code', 'alnum', 3, exact]]);
+  }
 
   const all = await run('blind', 'extract', '--all', '--out', out);
   assert.deepEqual(all.data.fields.map(f => [f.name, f.charset, f.window]), [['csrf', 'hex', 4], ['code', 'hex', 4]]);
@@ -199,6 +207,8 @@ test('cli: bad usage exits 2 and leaves the collector alone', async () => {
     [['payload', '--selector', 'a', '--length', '8'], /--out is required/],
     [[...good, '--charset', 'octal'], /--charset must be one of/],
     [[...good, '--charset', 'alnum', '--window', '4'], /--window must be 3 for alnum/],
+    [[...good, '--exact'], /--exact is for charsets other than hex/],
+    [['blind', 'one-shot', '--url-exact', '--out', out], /--url-exact is for/],
     [[...good, '--collector', 'http://x/)'], /--collector must be/],
     [[...good, '--lenght', '8'], /lenght/],
     [['blind', 'one-shot', '--input-names', 'bogus', '--out', out], /unknown bogus/],

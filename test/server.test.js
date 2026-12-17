@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { app, PRESETS } = require('../server');
-const { generateCSS, pathChunk, CHARSETS, alphabetOf } = require('../public/payload');
+const { generateCSS, CHARSETS, alphabetOf } = require('../public/payload');
 const { SEED, rng, leak, parsePayload } = require('./helpers');
 
 const SETTLE_MS = Number(process.env.FRAG_SETTLE_MS);
@@ -41,7 +41,7 @@ async function configure(user) {
   return parsePayload(generateCSS(config, base));
 }
 
-const send = ({ t, c }) => fetch(`${base}/${t === 'm' ? '' : t + '/'}${pathChunk(c)}`).then(r => r.arrayBuffer());
+const send = ({ path }) => fetch(`${base}/${path}`).then(r => r.arrayBuffer());
 const token = () => fetch(base + '/api/token').then(r => r.json());
 
 async function extract(rules, value, order, { gapMs = 0, settle = true } = {}) {
@@ -66,7 +66,7 @@ test('anchor with random hex junk, start first', async () => {
     const value = 'https://example.com/m/callback/email?token=' + secret +
       '&operation=login&state=medium&rememberMe=false&x=' + r.hex(r.int(4, 40));
     const { early, final } = await extract(rules, value, reqs => [
-      reqs.find(q => q.t === 's'),
+      ...reqs.filter(q => q.t === 's'),
       ...r.shuffle(reqs.filter(q => q.t !== 's')),
     ]);
 
@@ -85,7 +85,7 @@ test('hidden input, requests overtaking the start are kept', async () => {
       const shuffled = r.shuffle(reqs.filter(q => q.t !== 's'));
       const half = shuffled.length >> 1;
       // Half the burst (including possibly the end) arrives before the start.
-      return [...shuffled.slice(0, half), reqs.find(q => q.t === 's'), ...shuffled.slice(half)];
+      return [...shuffled.slice(0, half), ...reqs.filter(q => q.t === 's'), ...shuffled.slice(half)];
     });
 
     assert.equal(final.status, 'ok', JSON.stringify(final));
@@ -128,15 +128,17 @@ test('a later extraction does not inherit chunks from an earlier one', async () 
 test('back-to-back extractions with no quiet gap are kept apart', async () => {
   const r = rng(SEED + 13);
   const rules = await configure({ ...PRESETS.hidden, tokenLength: 40, windowSize: 4 });
-  const first = r.hex(40);
-  const second = r.hex(40);
-  const startFirst = reqs => [reqs.find(q => q.t === 's'), ...r.shuffle(reqs.filter(q => q.t !== 's'))];
-  await extract(rules, first, startFirst, { settle: false });
-  const { early, final } = await extract(rules, second, startFirst);
-  // Mid-burst, the server should hold exactly the second burst's windows.
-  const windows = leak(rules, second).requests.filter(q => q.t === 'm').length;
-  assert.equal(early.chunks, windows, 'chunks from the first burst leaked into the second');
-  assert.ok(listed(final, second), JSON.stringify(final));
+  for (const [a, b] of [['12', 'ab'], ['12', '1b'], ['12', 'a2']]) {
+    const first = a + r.hex(38);
+    const second = b + r.hex(38);
+    const startFirst = reqs => [...reqs.filter(q => q.t === 's'), ...r.shuffle(reqs.filter(q => q.t !== 's'))];
+    await extract(rules, first, startFirst, { settle: false });
+    const { early, final } = await extract(rules, second, startFirst);
+    // Mid-burst, the server should hold exactly the second burst's windows.
+    const windows = leak(rules, second).requests.filter(q => q.t === 'w' || q.t === 'g').length;
+    assert.equal(early.chunks, windows, 'chunks from the first burst leaked into the second');
+    assert.ok(listed(final, second), JSON.stringify(final));
+  }
 });
 
 test('a burst longer than the settle time keeps chunks sent before a late start', async () => {
@@ -147,7 +149,7 @@ test('a burst longer than the settle time keeps chunks sent before a late start'
   // lasts several times longer, and the start arrives last.
   const { final } = await extract(rules, secret, reqs => [
     ...r.shuffle(reqs.filter(q => q.t !== 's')),
-    reqs.find(q => q.t === 's'),
+    ...reqs.filter(q => q.t === 's'),
   ], { gapMs: SETTLE_MS / 4 });
   assert.equal(final.status, 'ok', JSON.stringify(final));
   assert.ok(listed(final, secret), JSON.stringify(final));
@@ -159,7 +161,7 @@ test('non-hex tokens, case included, over HTTP (slashes arrive as %2F)', async (
     const alphabet = alphabetOf(CHARSETS[charset]).replace('=', '');
     for (const [preset, length] of [['anchor', 24], ['hidden', 40]]) {
       const rules = await configure({ ...PRESETS[preset], tokenLength: length, charset, windowSize: 4 });
-      assert.ok(rules.some(q => q.t === 'c'), 'case pairs are probed');
+      assert.ok(rules.some(q => q.t === 'w' && q.c === 'aB'), 'pairs are probed with their case');
       // Make sure the "/" path is exercised for base64.
       const secret = (charset === 'base64' ? 'a/B' : '') + r.chars(alphabet, length - (charset === 'base64' ? 3 : 0));
       const value = preset === 'hidden' ? secret : 'https://example.com/m/callback/email?token=' + secret +
@@ -173,26 +175,27 @@ test('non-hex tokens, case included, over HTTP (slashes arrive as %2F)', async (
   const config = await (await fetch(base + '/config')).json();
   assert.equal(config.charset, 'base64url');
   assert.equal(config.windowSize, 3, 'non-hex charsets clamp to 3-char windows');
+  assert.equal(config.exact, false);
 });
 
 test('non-hex leak routes only accept chunks in the configured charset', async () => {
   await configure({ ...PRESETS.anchor, charset: 'alnum' });
-  for (const path of ['/ABC', '/a%2Fb', '/a-b', '/c/12', '/c/aBc', '/s/a%2F', '/abcd']) {
+  for (const path of ['/abc', '/a%2F', '/a-', '/s/0A', '/s/2a', '/s/aa', '/s/0%2F', '/g/6bk', '/g/01', '/g/zzzz']) {
     assert.equal((await fetch(base + path)).status, 404, path);
   }
-  for (const path of ['/abc', '/z9q', '/c/aB', '/c/Z1', '/s/zz', '/e/q9']) {
+  for (const path of ['/aB', '/12', '/z9', '/s/0z', '/s/19', '/e/0q', '/g/0', '/g/6bj']) {
     assert.equal((await fetch(base + path)).status, 200, path);
   }
   await configure({ ...PRESETS.anchor, charset: 'base64' });
-  for (const path of ['/a%2Fb', '/a+=', '/c/%2FA', '/e/%3D%3D']) {
+  for (const path of ['/a%2F', '/a+', '/%2FA', '/e/1%3D']) {
     assert.equal((await fetch(base + path)).status, 200, path);
   }
-  assert.equal((await fetch(base + '/a-b')).status, 404, '"-" is base64url only');
+  assert.equal((await fetch(base + '/a-')).status, 404, '"-" is base64url only');
   await configure(PRESETS.anchor);
 });
 
 test('leak routes only accept the lengths the payload uses', async () => {
-  for (const path of ['/abcde', '/ab', '/s/abc', '/e/a', '/s/zz', '/c/aB', '/xyz']) {
+  for (const path of ['/abcd', '/ab', '/s/abc', '/e/a', '/s/0z', '/c/aB', '/xyz', '/g/35s']) {
     const res = await fetch(base + path);
     assert.equal(res.status, 404, path);
   }
@@ -472,11 +475,11 @@ test('blind: only wordlist fields and known routes are accepted', async () => {
   }
   const res = await postJson('/api/blind', { fields: [{ kind: 'input', name: 'csrf', host: 'form', windowSize: 3 }] });
   const id = (await res.json()).fields[0].id;
-  for (const path of ['/r/i/not-in-wordlist', '/r/zz/csrf', `/${id + 1}/abc`, `/${id}/abcd`, `/${id}/s/abc`, `/${id}/x/ab`]) {
+  for (const path of ['/r/i/not-in-wordlist', '/r/zz/csrf', `/${id + 1}/abc`, `/${id}/abcd`, `/${id}/s/abc`, `/${id}/x/ab`, `/${id}/g/1`, `/${id}/t/zz`]) {
     const res = await fetch(base + path);
     assert.equal(res.status, 404, path);
   }
-  for (const path of ['/r/i/csrf', `/${id}/abc`, `/${id}/s/ab`, '/blind.js']) {
+  for (const path of ['/r/i/csrf', `/${id}/abc`, `/${id}/s/0a`, '/blind.js']) {
     const res = await fetch(base + path);
     assert.equal(res.status, 200, path);
   }

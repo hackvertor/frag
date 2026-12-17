@@ -47,6 +47,8 @@ and charset from it. It gives the most reliable answer.
 - Omit `--start` or `--end` when the token begins or ends the attribute value.
 - `--charset` defaults to hex. Any letter after f, or any capital, means `alnum`;
   `+ / =` means `base64`; `- _` means `base64url`.
+- For charsets other than hex, add `--exact` if the token is over ~30 characters
+  and a ~4 MB payload (instead of ~1.6 MB) will fit. It is far less ambiguous.
 - One-shot only looks for hidden inputs unless you add `--targets`.
 
 ## 3. Deliver the payload
@@ -54,10 +56,10 @@ and charset from it. It gives the most reliable answer.
 Payload files are up to tens of MB. Never print or read one; build pages with
 `cat`. The file is HTML (`<style>` elements), so insert it unchanged.
 
-If the payload is too big for the injection point, add `--drop-scheme` when the
-target page and the collector use the same scheme (6-10% smaller), or use
-`--window 3` for hex (over 90% smaller, but more ambiguous). Never use
-`--drop-scheme` with the `file://` recipe below: nothing would be extracted.
+If the payload is too big for the injection point, use `--window 3` for hex
+(~0.3 MB instead of ~1.4 MB, but more ambiguous). `--drop-scheme` saves a few
+percent when the target page and the collector use the same scheme. Never use it
+with the `file://` recipe below: nothing would be extracted.
 
 Load every payload in a fresh page. For a local test page:
 
@@ -81,8 +83,8 @@ Check the exit code first, then the JSON:
 | 4 | Requests arrived, no token | The options don't match the page: see below |
 
 `"ambiguous": true` means every entry in `candidates` fits equally well. Report
-them all, not just `token`. To narrow them down, use 4-char windows for
-hex: the default for `payload` and `blind extract`, not available in one-shot.
+them all, not just `token`. To narrow them down, use 4-char windows for hex (the
+default) and `--exact` for other charsets, in targeted mode or `blind extract`.
 `"caseUnresolved": true` means the letter case is unknown.
 
 **Exit 3:** the CSS was stripped or truncated, a CSP blocks `style` or `img-src`,

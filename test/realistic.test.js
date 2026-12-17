@@ -20,7 +20,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { app, PRESETS } = require('../server');
-const { generateCSS, pathChunk, charsetOf, alphabetOf, CHARSETS } = require('../public/payload');
+const { generateCSS, charsetOf, alphabetOf, CHARSETS } = require('../public/payload');
 const { SEED, rng, leak, parsePayload } = require('./helpers');
 const B = require('../public/blind');
 const { el, page, requests } = require('./blind-helpers');
@@ -63,7 +63,7 @@ async function configure(user) {
   return parsePayload(generateCSS(await res.json(), base));
 }
 
-const send = ({ t, c }) => fetch(`${base}/${t === 'm' ? '' : t + '/'}${pathChunk(c)}`).then(r => r.arrayBuffer());
+const send = ({ path }) => fetch(`${base}/${path}`).then(r => r.arrayBuffer());
 const getToken = () => fetch(base + '/api/token').then(r => r.json());
 
 // Replay, in random order, every request the payload fires for `value`.
